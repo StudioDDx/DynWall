@@ -92,6 +92,21 @@ set of layers safely falls back to the composite image.
 Layer assets are retained on folder/ZIP import and export. The file count remains
 at most eight entries (manifest, composite, four depth images, and optional dirs).
 
+A v1 manifest may also declare a **full-scene** pack: `"scene": "full"` marks
+the foreground as the complete composition (painted sky included), rendered
+through the cinematic slideshow path with ambient day/twilight/night grading
+and two moving valley-fog layers. Full-scene packs may additionally set
+`"celestial": "dynamic"`: the artwork then contains no baked sun or moon, and
+the renderer composites both at topocentric ephemeris positions — the sun
+visible only while above the horizon and within the painted panorama sector
+(facing WSW), the moon in its real phase with the lit side following waxing
+and waning. Optional assets: `"nightForeground"` (a static PNG with the same
+pixel dimensions, selected once the sun is below nautical twilight) and
+`"sunSprite"`/`"moonSprite"` (square transparent PNGs with the disc at about
+one third of the canvas; the moon sprite must be a full disc — the renderer
+carves the terminator). All pack asset paths must remain distinct, and the
+night art is only dimmed for observed cloud cover, never re-graded.
+
 Example:
 
 ```json

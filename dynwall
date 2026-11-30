@@ -950,6 +950,23 @@ def render_frames(spec, n: int, mesh_enabled: bool = True, landscape_enabled: bo
     return sorted(FRAMES_DIR.glob("f*.png"))
 
 
+def _selected_full_scene_pack(cfg):
+    """The installed full-scene pack selected in config, or None.
+
+    A manifest with "scene": "full" declares its foreground is the whole
+    composition; those packs render through the cinematic slideshow path.
+    """
+    pack_id = cfg.get("landscape_pack") if isinstance(cfg, dict) else None
+    if not pack_id or not cfg.get("landscape_enabled", True):
+        return None
+    try:
+        from dynwall_living import load_pack, pack_directory
+        pack = load_pack(pack_directory(pack_id))
+        return pack if pack.get("scene") == "full" else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def render_service_slideshow(spec, cfg):
     """Render a generation, then switch GNOME to the native slideshow atomically.
 
@@ -961,17 +978,14 @@ def render_service_slideshow(spec, cfg):
     slideshow_root = CACHE_DIR / "slideshow"
     slideshow_root.mkdir(parents=True, exist_ok=True)
     generation = slideshow_root / ("gen-" + uuid.uuid4().hex)
-    is_cinematic = (cfg.get("landscape_pack") == "smokies-cinematic"
-                    and cfg.get("landscape_enabled", True))
+    pack = _selected_full_scene_pack(cfg)
+    is_cinematic = pack is not None
     count = int(clamp(cfg.get("frames", 24), 1, 120)) if cfg.get("allow_animation", True) else 1
     try:
         if is_cinematic:
-            from dynwall_living import load_pack, pack_directory
             from dynwall_cinematic import build_frames
-            # Validate the same installed artwork and manifest as the pack importer.
-            pack = load_pack(pack_directory("smokies-cinematic"))
             frames = build_frames(Path(pack["foreground"]), generation, (W, H),
-                                  count, weather=load_weather())
+                                  count, weather=load_weather(), pack=pack)
         else:
             frames = render_frames(spec, count, cfg["mesh_enabled"],
                                    cfg["landscape_enabled"], output_dir=generation)
@@ -1080,8 +1094,7 @@ def main(argv=None):
     spec["_living"] = cfg
     print(f"title={spec.get('title')!r} mood={spec.get('mood')} gradient={spec['gradient']} weather={weather}")
     if args.play and (cfg["allow_animation"] or
-                      (cfg.get("landscape_pack") == "smokies-cinematic"
-                       and cfg.get("landscape_enabled", True))):
+                      _selected_full_scene_pack(cfg) is not None):
         render_service_slideshow(spec, cfg)
     elif hasattr(args, "animate"):
         if not cfg["allow_animation"]:
