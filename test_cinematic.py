@@ -1,7 +1,7 @@
 """Tests for opt-in cinematic wallpaper animation, independent of a GNOME session."""
 import importlib.machinery
 import importlib.util
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,7 +9,8 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 
 from dynwall_cinematic import (build_frames, _base_image, _sky_state, _fog_color,
-                               _fog_strength, _celestial_xy, _draw_celestial, _moon_sprite)
+                               _fog_strength, _celestial_xy, _draw_celestial,
+                               _moon_sprite, _snow_cover, SNOW_COVER_THRESHOLD)
 from dynwall_astronomy import BodyState, MoonState, SkyState
 
 ROOT = Path(__file__).resolve().parent
@@ -225,6 +226,120 @@ class CelestialTests(unittest.TestCase):
                 day_pixel, night_pixel = a.getpixel((90, 50)), b.getpixel((90, 50))
             self.assertGreater(day_pixel[0], day_pixel[2])
             self.assertGreater(night_pixel[2], night_pixel[0])
+
+    def _variant_pack(self, root):
+        art = {"midday.png": (120, 160, 200), "snow.png": (235, 235, 240),
+               "snow-night.png": (60, 60, 90), "spring.png": (100, 180, 80)}
+        for name, color in art.items():
+            Image.new("RGB", (180, 100), color).save(root / name)
+        return {"horizon": .3, "middayForeground": str(root / "midday.png"),
+                "snowForeground": str(root / "snow.png"),
+                "snowNightForeground": str(root / "snow-night.png"),
+                "springForeground": str(root / "spring.png")}
+
+    def _center(self, frame):
+        with Image.open(frame) as image:
+            return image.convert("RGB").getpixel((90, 50))
+
+    def test_midday_art_selected_by_high_sun(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.png"
+            Image.new("RGB", (180, 100), (200, 120, 40)).save(source)
+            pack = self._variant_pack(root)
+            weather = dict(self.KNOXVILLE, current={"cloudCover": 10})
+            common = dict(weather=weather, pack=pack, snow_state=str(root / "snow.json"))
+            high = build_frames(source, root / "a", (180, 100), 1,
+                                clock=datetime(2026, 12, 1, 17, tzinfo=timezone.utc),
+                                **common)[0]
+            low = build_frames(source, root / "b", (180, 100), 1,
+                               clock=datetime(2026, 12, 1, 21, 30, tzinfo=timezone.utc),
+                               **common)[0]
+            high_pixel, low_pixel = self._center(high), self._center(low)
+            self.assertGreater(high_pixel[2], high_pixel[0])   # neutral blue midday art
+            self.assertGreater(low_pixel[0], low_pixel[2])      # golden base near dusk
+
+    def test_snow_cover_accumulates_and_melts(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = str(Path(td) / "snow.json")
+            snowing = dict(self.KNOXVILLE, current={"cloudCover": 90, "temp": -3, "snowfall": 1.2})
+            thawing = dict(self.KNOXVILLE, current={"cloudCover": 10, "temp": 10, "snowfall": 0})
+            start = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+            self.assertLess(_snow_cover(snowing, start, path=state), .1)
+            settled = _snow_cover(snowing, start + timedelta(hours=2), path=state)
+            self.assertGreaterEqual(settled, SNOW_COVER_THRESHOLD)
+            melted = _snow_cover(thawing, start + timedelta(hours=4), path=state)
+            self.assertLess(melted, SNOW_COVER_THRESHOLD)
+
+    def test_snow_variants_swap_day_and_night_art(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.png"
+            Image.new("RGB", (180, 100), (200, 120, 40)).save(source)
+            Image.new("RGB", (180, 100), (10, 12, 40)).save(root / "night.png")
+            pack = self._variant_pack(root)
+            pack["nightForeground"] = str(root / "night.png")
+            state = str(root / "snow.json")
+            snowing = dict(self.KNOXVILLE, current={"cloudCover": 90, "temp": -3, "snowfall": 1.2})
+            start = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+            _snow_cover(snowing, start, path=state)
+            _snow_cover(snowing, start + timedelta(hours=2), path=state)
+            day_clock = datetime(2026, 12, 1, 17, tzinfo=timezone.utc)
+            night_clock = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+            snowy_day = build_frames(source, root / "sd", (180, 100), 1,
+                                     clock=day_clock, weather=snowing, pack=pack,
+                                     snow_state=state)[0]
+            snowy_night = build_frames(source, root / "sn", (180, 100), 1,
+                                       clock=night_clock, weather=snowing, pack=pack,
+                                       snow_state=state)[0]
+            bare_state = str(root / "bare.json")
+            bare_day = build_frames(source, root / "bd", (180, 100), 1,
+                                    clock=day_clock, weather=snowing, pack=pack,
+                                    snow_state=bare_state)[0]
+            bare_night = build_frames(source, root / "bn", (180, 100), 1,
+                                      clock=night_clock, weather=snowing, pack=pack,
+                                      snow_state=bare_state)[0]
+            self.assertGreater(sum(self._center(snowy_day)), sum(self._center(bare_day)))
+            self.assertGreater(self._center(snowy_night)[1],
+                               self._center(bare_night)[1] + 15)
+
+    def test_spring_art_selected_by_green_season(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.png"
+            Image.new("RGB", (180, 100), (200, 120, 40)).save(source)
+            pack = self._variant_pack(root)
+            weather = dict(self.KNOXVILLE, current={"cloudCover": 10})
+            spring = build_frames(source, root / "a", (180, 100), 1,
+                                  clock=datetime(2026, 4, 15, 17, tzinfo=timezone.utc),
+                                  weather=weather, pack=pack,
+                                  snow_state=str(root / "s.json"))[0]
+            winter = build_frames(source, root / "b", (180, 100), 1,
+                                  clock=datetime(2026, 1, 15, 21, tzinfo=timezone.utc),
+                                  weather=weather, pack=pack,
+                                  snow_state=str(root / "s.json"))[0]
+            spring_pixel, winter_pixel = self._center(spring), self._center(winter)
+            self.assertGreater(spring_pixel[1], spring_pixel[0])   # green art in April
+            self.assertGreater(winter_pixel[0], winter_pixel[1])  # golden base in January
+
+    def test_overcast_hides_the_sun_disc(self):
+        state = SkyState(
+            sun=BodyState(azimuth_deg=220.0, elevation_deg=30.0, visible=True,
+                          angular_diameter_deg=.533),
+            moon=MoonState(azimuth_deg=250.0, elevation_deg=45.0, visible=True,
+                           angular_diameter_deg=.518, illuminated_fraction=.75,
+                           waxing=True, phase_angle_deg=120.0),
+            sky_phase="day")
+        size = (400, 225)
+        xy = _celestial_xy(220.0, 30.0, size, .3)
+        overcast = _draw_celestial(Image.new("RGBA", size, (10, 10, 30, 255)),
+                                   state, size, .3, {},
+                                   {"current": {"cloudCover": 95}})
+        self.assertLess(overcast.getpixel((round(xy[0]), round(xy[1])))[0], 60)
+        clear = _draw_celestial(Image.new("RGBA", size, (10, 10, 30, 255)),
+                                state, size, .3, {},
+                                {"current": {"cloudCover": 20}})
+        self.assertGreater(clear.getpixel((round(xy[0]), round(xy[1])))[0], 140)
 
     def test_bad_source_or_count_does_not_publish_frames(self):
         with tempfile.TemporaryDirectory() as td:

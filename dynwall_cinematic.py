@@ -7,19 +7,23 @@ Packs that declare ``"celestial": "dynamic"`` carry no baked sun or moon in
 their artwork; this renderer composites both at topocentric ephemeris
 positions instead, with the lunar phase carved from the real terminator.
 """
-from __future__ import annotations
-
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import math
+import os
 import random
+import tempfile
+
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 # The painted panorama faces west-southwest; bodies outside this sector stay
-# behind the viewer, so sunrise never appears in a sunset-facing painting.
-FACING_AZIMUTH_DEG = 240.0
-HORIZONTAL_FOV_DEG = 140.0
+# behind the viewer, and the left edge is framed by a foreground tree, so
+# projected bodies there are treated as occluded by the painting itself.
+FACING_AZIMUTH_DEG = 245.0
+HORIZONTAL_FOV_DEG = 120.0
+CELESTIAL_LEFT_MARGIN = 0.18
 DEFAULT_HORIZON = 0.56
 
 
@@ -121,6 +125,8 @@ def _celestial_xy(azimuth_deg: float, elevation_deg: float,
     if abs(delta) > HORIZONTAL_FOV_DEG / 2:
         return None
     x = size[0] * (0.5 + delta / HORIZONTAL_FOV_DEG)
+    if x < size[0] * CELESTIAL_LEFT_MARGIN:
+        return None  # the foreground tree occludes the painted left edge
     y = size[1] * horizon * (1.0 - elevation_deg / 90.0)
     return x, y
 
@@ -222,12 +228,16 @@ def _apply_phase(sprite: Image.Image, fraction: float, waxing: bool) -> Image.Im
 
 
 def _draw_celestial(frame: Image.Image, state, size: tuple[int, int],
-                    horizon: float, pack: dict | None) -> Image.Image:
+                    horizon: float, pack: dict | None,
+                    weather: dict | None = None) -> Image.Image:
     """Composite the ephemeris sun and moon over a baked-free sky."""
     if state is None:
         return frame
     pack = pack if isinstance(pack, dict) else {}
-    if state.sun.visible:
+    # Heavy overcast hides the discs, exactly as it does outdoors.
+    clouds = _current(weather).get("cloudCover")
+    overcast = clouds / 100 if _bounded(clouds, 0, 100) else 0
+    if state.sun.visible and overcast < 0.85:
         xy = _celestial_xy(state.sun.azimuth_deg, state.sun.elevation_deg,
                            size, horizon)
         if xy is not None:
@@ -235,7 +245,7 @@ def _draw_celestial(frame: Image.Image, state, size: tuple[int, int],
             sprite = _pack_sprite(pack.get("sunSprite"), radius) or _sun_sprite(radius)
             _paste_centered(frame, sprite, xy)
     moon = state.moon
-    if moon.elevation_deg > 0 and moon.illuminated_fraction > 0.02:
+    if moon.elevation_deg > 0 and moon.illuminated_fraction > 0.02 and overcast < 0.92:
         xy = _celestial_xy(moon.azimuth_deg, moon.elevation_deg, size, horizon)
         if xy is not None:
             radius = max(3, round(size[1] * 0.026))
@@ -306,10 +316,103 @@ def _fog_strength(weather: dict | None) -> float:
     precip = min(1.0, rate / 2.0)
     return max(0.4, min(1.5, 0.55 + 0.5 * humid + 0.35 * vis + 0.25 * clouds + 0.2 * precip))
 
+SNOW_COVER_THRESHOLD = 0.35
+MIDDAY_SUN_ELEVATION_DEG = 25.0
+
+
+def _snow_cover(weather: dict | None, now: datetime, path=None) -> float:
+    """Artistic settled-snow history in [0, 1] for the cinematic path.
+
+    Builds with observed snowfall or freezing snow descriptions, melts in
+    thawing air, resets when the observation location changes and never
+    accumulates from stale observations. Scene dressing, not measured depth.
+    """
+    current = _current(weather)
+
+    def _num(value):
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+
+    lat, lon = _num((weather or {}).get("latitude")), _num((weather or {}).get("longitude"))
+    key = f"{round(lat, 2)},{round(lon, 2)}" if lat is not None and lon is not None else "unknown"
+    state_path = Path(path) if path else Path(
+        os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))
+    ) / "dynwall" / "snow-cover.json"
+    cover, epoch = 0.0, now.timestamp()
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if (isinstance(data, dict) and data.get("key") == key
+                and _num(data.get("cover")) is not None
+                and _num(data.get("epoch")) is not None):
+            cover, epoch = float(data["cover"]), float(data["epoch"])
+    except (OSError, ValueError, TypeError):
+        pass
+    hours = min(6.0, max(0.0, (now.timestamp() - epoch) / 3600.0))
+    temp, snowfall = _num(current.get("temp")), _num(current.get("snowfall"))
+    if hours > 0:
+        if temp is None:
+            cover *= max(0.0, 1 - 0.05 * hours)          # unknown air settles slowly
+        elif temp <= 1 and snowfall is not None and snowfall > 0:
+            cover = min(1.0, cover + 0.35 * hours)        # active snowfall settles
+        elif temp <= 0 and isinstance(current.get("desc"), str) \
+                and "snow" in current["desc"].lower():
+            cover = min(1.0, cover + 0.15 * hours)
+        elif temp > 2:
+            cover = max(0.0, cover - (0.08 + 0.04 * min(8.0, temp - 2)) * hours)
+    cover = min(1.0, max(0.0, cover))
+    try:
+        state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                             dir=state_path.parent,
+                                             prefix=".snow-cover.", delete=False)
+        temporary = handle.name
+        with handle:
+            json.dump({"key": key, "cover": cover, "epoch": now.timestamp()}, handle)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, state_path)
+    except OSError:
+        pass
+    return cover
+
+
+def _is_green_season(now: datetime, weather: dict | None) -> bool:
+    """Fresh-green art covers spring and summer; bare trees carry the rest."""
+    lat = (weather or {}).get("latitude")
+    if isinstance(lat, (int, float)) and not isinstance(lat, bool) and lat < 0:
+        return now.month in (9, 10, 11, 12, 1, 2)
+    return now.month in (3, 4, 5, 6, 7, 8)
+
+
+def _select_art(source: Path, pack: dict, state, cover: float,
+                now: datetime, weather: dict | None) -> tuple[Path, bool]:
+    """Choose the authored art variant for this moment; the base is the fallback."""
+    def usable(key):
+        value = pack.get(key)
+        return Path(value) if isinstance(value, str) and value and Path(value).is_file() else None
+
+    if state is not None and state.sky_phase in ("nautical-twilight",
+                                                 "astronomical-twilight", "night"):
+        snowy = usable("snowForeground") is not None and cover >= SNOW_COVER_THRESHOLD
+        night = (usable("snowNightForeground") if snowy else None) or usable("nightForeground")
+        if night is not None:
+            return night, True
+        return Path(source), False
+    spring = usable("springForeground")
+    if spring is not None and _is_green_season(now, weather):
+        return spring, False
+    snowy = usable("snowForeground")
+    if snowy is not None and cover >= SNOW_COVER_THRESHOLD:
+        return snowy, False
+    if state is not None and state.sun.elevation_deg >= MIDDAY_SUN_ELEVATION_DEG:
+        midday = usable("middayForeground")
+        if midday is not None:
+            return midday, False
+    return Path(source), False
+
 
 def build_frames(source: Path, target: Path, size: tuple[int, int], count: int,
                  clock: datetime | None = None, weather: dict | None = None,
-                 pack: dict | None = None) -> list[Path]:
+                 pack: dict | None = None,
+                 snow_state: str | None = None) -> list[Path]:
     """Write independent fully-rendered frames into an empty generation directory."""
     if not 1 <= count <= 120:
         raise ValueError("frame count out of range")
@@ -322,18 +425,15 @@ def build_frames(source: Path, target: Path, size: tuple[int, int], count: int,
     horizon = (float(horizon) if isinstance(horizon, (int, float))
                and math.isfinite(horizon) else DEFAULT_HORIZON)
     horizon = min(0.95, max(0.1, horizon))
-    # Authored night art replaces the day painting once the sun is well down;
-    # a missing or unreadable file falls back to graded day art.
-    chosen, night_art = Path(source), False
-    night_path = pack.get("nightForeground")
-    if isinstance(night_path, str) and night_path and state is not None and \
-            state.sky_phase in ("nautical-twilight", "astronomical-twilight", "night"):
-        candidate = Path(night_path)
-        if candidate.is_file():
-            chosen, night_art = candidate, True
+    # Authored variant art (midday, settled snow, green season, night) wins over
+    # the golden base when its condition holds; every choice falls back cleanly.
+    cover = (_snow_cover(weather, now, path=snow_state)
+             if (pack.get("snowForeground") or pack.get("snowNightForeground"))
+             else 0.0)
+    chosen, night_art = _select_art(Path(source), pack, state, cover, now, weather)
     base = _base_image(chosen, size, now, weather, night_art=night_art).convert("RGBA")
     if pack.get("celestial") == "dynamic":
-        base = _draw_celestial(base, state, size, horizon, pack)
+        base = _draw_celestial(base, state, size, horizon, pack, weather)
     strength = _fog_strength(weather)
     color = _fog_color(state)
     # Two depth layers drift at different speeds for parallax; both wrap.

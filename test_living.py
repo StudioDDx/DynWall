@@ -251,12 +251,20 @@ class FullScenePackTests(unittest.TestCase):
  def scene_pack(self, root, manifest_changes=None, sprite_mode='RGBA'):
   source = self.make_pack(root)
   Image.new('RGB', (200, 100), (10, 12, 40)).save(source / 'night.png')
+  Image.new('RGB', (200, 100), (120, 160, 200)).save(source / 'midday.png')
+  Image.new('RGB', (200, 100), (235, 235, 240)).save(source / 'snow.png')
+  Image.new('RGB', (200, 100), (60, 60, 90)).save(source / 'snow-night.png')
+  Image.new('RGB', (200, 100), (100, 180, 80)).save(source / 'spring.png')
   sprite = Image.new(sprite_mode, (96, 96), (250, 240, 210, 255) if sprite_mode == 'RGBA' else (250, 240, 210))
   sprite.save(source / 'sun.png')
   sprite.save(source / 'moon.png')
   manifest = json.loads((source / 'manifest.json').read_text())
   manifest.update({'scene': 'full', 'celestial': 'dynamic',
                    'nightForeground': 'night.png',
+                   'middayForeground': 'midday.png',
+                   'snowForeground': 'snow.png',
+                   'snowNightForeground': 'snow-night.png',
+                   'springForeground': 'spring.png',
                    'sunSprite': 'sun.png', 'moonSprite': 'moon.png'})
   manifest.update(manifest_changes or {})
   (source / 'manifest.json').write_text(json.dumps(manifest))
@@ -269,25 +277,28 @@ class FullScenePackTests(unittest.TestCase):
    pack = living.load_pack(source)
    self.assertEqual(pack['scene'], 'full')
    self.assertEqual(pack['celestial'], 'dynamic')
-   self.assertEqual(Path(pack['nightForeground']).name, 'night.png')
-   self.assertEqual(Path(pack['sunSprite']).name, 'sun.png')
+   for field in ('nightForeground', 'middayForeground', 'snowForeground',
+                 'snowNightForeground', 'springForeground', 'sunSprite', 'moonSprite'):
+    self.assertTrue(pack.get(field) and Path(pack[field]).is_file(), field)
    installed = living.import_pack(source, base / 'store')
    self.assertEqual(installed['scene'], 'full')
    self.assertEqual(installed['celestial'], 'dynamic')
-   self.assertTrue(Path(installed['nightForeground']).is_file())
    archive = living.export_pack(installed, base / 'pack.zip')
    restored = living.import_pack(archive, base / 'next')
    self.assertEqual(restored['scene'], 'full')
    self.assertEqual(restored['celestial'], 'dynamic')
-   self.assertTrue(Path(restored['nightForeground']).is_file())
-   self.assertTrue(Path(restored['sunSprite']).is_file())
-   self.assertTrue(Path(restored['moonSprite']).is_file())
+   for field in ('nightForeground', 'middayForeground', 'snowForeground',
+                 'snowNightForeground', 'springForeground', 'sunSprite', 'moonSprite'):
+    self.assertTrue(Path(restored[field]).is_file(), field)
 
  def test_invalid_scene_and_celestial_values_are_rejected(self):
   with tempfile.TemporaryDirectory() as td:
    base = Path(td)
-   for index, changes in enumerate(({'scene': 'partial'}, {'celestial': 'baked'}, {'nightForeground': 'foreground.png'},
-                                    {'sunSprite': 'foreground.png'}, {'moonSprite': 'night.png'})):
+   for index, changes in enumerate(({'scene': 'partial'}, {'celestial': 'baked'},
+                                   {'nightForeground': 'foreground.png'},
+                                   {'snowForeground': 'night.png'},
+                                   {'springForeground': 'snow.png'},
+                                   {'sunSprite': 'foreground.png'}, {'moonSprite': 'night.png'})):
     with self.subTest(changes=str(changes)), self.assertRaises(ValueError):
      living.load_pack(self.scene_pack(base / f'source-{index}', changes))
 
@@ -301,5 +312,12 @@ class FullScenePackTests(unittest.TestCase):
  def test_sprites_must_be_transparent_pngs(self):
   with tempfile.TemporaryDirectory() as td:
    source = self.scene_pack(Path(td) / 'source', sprite_mode='RGB')
+   with self.assertRaises(ValueError):
+    living.load_pack(source)
+
+ def test_variant_art_must_match_foreground_dimensions(self):
+  with tempfile.TemporaryDirectory() as td:
+   source = self.scene_pack(Path(td) / 'source')
+   Image.new('RGB', (140, 100), (9, 9, 30)).save(source / 'midday.png')
    with self.assertRaises(ValueError):
     living.load_pack(source)
