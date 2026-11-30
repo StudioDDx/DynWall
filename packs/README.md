@@ -69,7 +69,7 @@ survive import/export. Built-in packs are read-only application assets; imported
 copies have private file permissions.
 
 Manifests are limited to 16 KiB; PNGs to 32 MiB, 8192 pixels per side and 32 million
-pixels total. Archives contain at most eight entries and 32 MiB plus manifest
+pixels total. Archives contain at most sixteen entries and 32 MiB plus manifest
 space when expanded. Absolute paths, parent traversal, symlinks, corrupt images,
 and unsupported manifests are rejected before publication. Missing or invalid
 packs are omitted from the settings catalog and renderers retain built-in terrain.
@@ -90,7 +90,7 @@ The existing mist customization controls its strength. An absent or invalid
 set of layers safely falls back to the composite image.
 
 Layer assets are retained on folder/ZIP import and export. The file count remains
-at most eight entries (manifest, composite, four depth images, and optional dirs).
+at most sixteen entries (manifest, composite, variant art, sprites, depth images).
 
 A v1 manifest may also declare a **full-scene** pack: `"scene": "full"` marks
 the foreground as the complete composition (painted sky included), rendered
@@ -99,13 +99,23 @@ and two moving valley-fog layers. Full-scene packs may additionally set
 `"celestial": "dynamic"`: the artwork then contains no baked sun or moon, and
 the renderer composites both at topocentric ephemeris positions — the sun
 visible only while above the horizon and within the painted panorama sector
-(facing WSW), the moon in its real phase with the lit side following waxing
-and waning. Optional assets: `"nightForeground"` (a static PNG with the same
+(facing WSW, with the foreground tree on the left edge treated as occluding),
+the moon in its real phase with the lit side following waxing and waning.
+Optional assets: `"nightForeground"` (a static PNG with the same
 pixel dimensions, selected once the sun is below nautical twilight) and
 `"sunSprite"`/`"moonSprite"` (square transparent PNGs with the disc at about
 one third of the canvas; the moon sprite must be a full disc — the renderer
 carves the terminator). All pack asset paths must remain distinct, and the
 night art is only dimmed for observed cloud cover, never re-graded.
+
+Full-scene packs also accept aligned day-art variants, each a static PNG with
+the same pixel dimensions as the foreground: `"middayForeground"` (selected
+when the sun stands at 25° or higher), `"springForeground"` (fresh-green art
+covering spring and summer, flipped for the southern hemisphere),
+`"snowForeground"` and `"snowNightForeground"` (settled-snow art, swapped in
+once the renderer's artistic snow-cover history crosses its threshold — the
+night snow variant requires the day one, so the pair swaps together). Heavy
+overcast (85%+ cloud cover) hides the composited sun, and 92%+ hides the moon.
 
 Example:
 

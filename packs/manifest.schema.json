@@ -53,6 +53,26 @@
       "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
       "description": "Optional night variant of the foreground, selected once the sun is below nautical twilight. Must match the foreground's pixel dimensions."
     },
+    "middayForeground": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional neutral midday variant of the foreground, selected while the sun stands at 25 degrees or higher. Must match the foreground's pixel dimensions."
+    },
+    "snowForeground": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional settled-snow day variant, selected once the renderer's artistic snow-cover history crosses its threshold. Must match the foreground's pixel dimensions."
+    },
+    "snowNightForeground": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional settled-snow night variant, swapped together with snowForeground. Must match the foreground's pixel dimensions."
+    },
+    "springForeground": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional fresh-green seasonal variant covering spring and summer (flipped for the southern hemisphere). Must match the foreground's pixel dimensions."
+    },
     "sunSprite": {
       "type": "string",
       "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
