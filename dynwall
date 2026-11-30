@@ -209,6 +209,49 @@ def get_weather(allow_network: bool = True):
         return "unknown"
 
 
+def scene_sky_state(now, snapshot):
+    """Use local wall-clock timezone for legacy naive callers, only with coordinates."""
+    if not isinstance(snapshot, dict):
+        return None
+    lat, lon = snapshot.get("latitude"), snapshot.get("longitude")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+           for v in (lat, lon)) or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    from dynwall_astronomy import get_sky_state, approximate_sky_state
+    when = now.astimezone() if now.tzinfo is None else now
+    try:
+        return get_sky_state(lat, lon, when)
+    except (RuntimeError, ImportError):
+        return approximate_sky_state(lat, lon, when)
+
+
+def scene_environment(spec, sky, snapshot):
+    """Add renderer lighting metadata without changing coordinate-free specs."""
+    if sky is None:
+        return spec
+    spec = copy.deepcopy(spec)
+    spec["sky_phase"] = sky.sky_phase
+    celestial = spec.get("celestial")
+    spec["celestial"] = dict(celestial if isinstance(celestial, dict) else {},
+                             type="sun" if sky.sun.elevation_deg > -.833 else "moon")
+    spec["moonlight"] = (0.15 * clamp(sky.moon.illuminated_fraction, 0, 1)
+                         * clamp(sky.moon.elevation_deg / 60, 0, 1)
+                         if sky.sun.elevation_deg < -6 and sky.moon.elevation_deg > 0
+                         and sky.moon.illuminated_fraction > 0 else 0)
+    current = snapshot.get("current")
+    current = current if isinstance(current, dict) else {}
+    humidity, visibility = current.get("humidity"), current.get("visibilityKm")
+    scale = 1.0
+    if isinstance(humidity, (int, float)) and not isinstance(humidity, bool) and math.isfinite(humidity):
+        scale *= .5 + clamp(humidity / 100, 0, 1)
+    if isinstance(visibility, (int, float)) and not isinstance(visibility, bool) and 0 <= visibility <= 20:
+        scale *= 1 + (1 - visibility / 20)
+    landscape = spec.get("landscape")
+    if isinstance(landscape, dict):
+        landscape["fog_scale"] = scale
+    return spec
+
+
 def theme_spec(now: datetime, cfg: dict, snapshot=None):
     """Resolve an explicitly selected local preset, before its local-date cutoff."""
     from datetime import date
@@ -224,19 +267,32 @@ def theme_spec(now: datetime, cfg: dict, snapshot=None):
     try:
         current = snapshot.get("current", {}) if isinstance(snapshot, dict) else {}
         observed_night = current.get("isNight")
-        night = observed_night if isinstance(observed_night, bool) else not 7 <= now.hour < 18
+        sky = scene_sky_state(now, snapshot)
+        night = (sky.sky_phase in ("nautical-twilight", "astronomical-twilight", "night")
+                 if sky else observed_night if isinstance(observed_night, bool) else not 7 <= now.hour < 18)
         name = "halloween.json" if night else "halloween-day.json"
-        return json.loads((Path(__file__).resolve().parent / "themes" / name).read_text())
+        spec = json.loads((Path(__file__).resolve().parent / "themes" / name).read_text())
+        if sky and "twilight" in sky.sky_phase:
+            themes = Path(__file__).resolve().parent / "themes"
+            day = json.loads((themes / "halloween-day.json").read_text())
+            night_spec = json.loads((themes / "halloween.json").read_text())
+            weight = {"civil-twilight": .2, "nautical-twilight": .5,
+                      "astronomical-twilight": .8}[sky.sky_phase]
+            spec["gradient"] = ["#%02x%02x%02x" % tuple(round(x*(1-weight)+y*weight)
+                for x, y in zip(hex_rgb(a), hex_rgb(b)))
+                for a, b in zip(day["gradient"], night_spec["gradient"])]
+        return scene_environment(spec, sky, snapshot)
     except (OSError, ValueError):
         return None
 
 
-def background_spec(now: datetime, cfg: dict, weather: str):
+def background_spec(now: datetime, cfg: dict, weather: str, snapshot=None):
     """Explicit offline backgrounds take precedence over automatic/seasonal art."""
     styles = {"ridges": "hills", "alpine": "alpine", "dunes": "dunes",
               "ocean": "ocean", "sky": "none"}
     style = styles.get(cfg.get("background"))
-    return fallback_spec(now, weather, style) if style else None
+    return (fallback_spec(now, weather, style, snapshot=snapshot) if snapshot is not None
+            else fallback_spec(now, weather, style)) if style else None
 
 
 def preview_weather_image(image, scenario):
@@ -306,7 +362,7 @@ def build_scene_library():
 
 def get_spec(weather: str, cfg: dict, snapshot=None) -> dict:
     now = datetime.now()
-    background = background_spec(now, cfg, weather)
+    background = background_spec(now, cfg, weather, snapshot)
     if background is not None:
         return background
     themed = theme_spec(now, cfg, snapshot)
@@ -320,11 +376,13 @@ def get_spec(weather: str, cfg: dict, snapshot=None) -> dict:
         try:
             cached = json.loads(SPEC_CACHE.read_text())
             if cached.get("key") == key:
-                return cached["spec"]
+                return scene_environment(cached["spec"], scene_sky_state(now, snapshot), snapshot)
         except Exception:
             pass
 
-    spec = llm_spec(now, weather, cfg) or fallback_spec(now, weather)
+    spec = llm_spec(now, weather, cfg) or (fallback_spec(now, weather, snapshot=snapshot)
+                                         if snapshot is not None else fallback_spec(now, weather))
+    spec = scene_environment(spec, scene_sky_state(now, snapshot), snapshot)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     SPEC_CACHE.write_text(json.dumps({"key": key, "spec": spec}))
     return spec
@@ -395,8 +453,9 @@ def llm_spec(now: datetime, weather: str, cfg: dict):
         return None
 
 
-def fallback_spec(now: datetime, weather: str, style="hills"):
-    """A smooth local-clock composition; artistic, not a solar ephemeris."""
+def fallback_spec(now: datetime, weather: str, style="hills", snapshot=None):
+    """Solar palettes when located; preserve the smooth local-clock fallback."""
+    sky = scene_sky_state(now, snapshot)
     hour = now.hour + now.minute / 60 + now.second / 3600
     night = ["#070f20", "#14243c", "#2a3852", "#4c546b", "#777284"]
     dawn = ["#253650", "#686078", "#ae8591", "#dfb49e", "#f0dbb7"]
@@ -426,6 +485,17 @@ def fallback_spec(now: datetime, weather: str, style="hills"):
             stops = [tuple(round(x + (y-x)*fraction) for x,y in zip(hex_rgb(c), hex_rgb(d)))
                      for c,d in zip(a,b)]
             break
+    if sky:
+        twilight_palette = dawn if sky.sun.azimuth_deg < 180 else dusk
+        a, b, fraction = {
+            "day": (day, day, 0),
+            "civil-twilight": (twilight_palette, twilight_palette, 0),
+            "nautical-twilight": (twilight_palette, night, .55),
+            "astronomical-twilight": (twilight_palette, night, .85),
+            "night": (night, night, 0),
+        }[sky.sky_phase]
+        stops = [tuple(round(x+(y-x)*fraction) for x, y in zip(hex_rgb(c), hex_rgb(d)))
+                 for c, d in zip(a, b)]
     autumn = style == "hills" and now.month in (9, 10, 11)
     # A little seasonal color near the horizon; keep the upper sky open and quiet.
     if autumn:
@@ -437,7 +507,10 @@ def fallback_spec(now: datetime, weather: str, style="hills"):
         stops = [tuple(round(c*.78 + sum(color)/3*.22) for c in color) for color in stops]
     dark = hour < 6 or hour >= 20
     twilight = 6 <= hour <= 8 or 16 <= hour < 20
-    return {
+    if sky:
+        dark = sky.sky_phase in ("nautical-twilight", "astronomical-twilight", "night")
+        twilight = "twilight" in sky.sky_phase
+    spec = {
         "title": {"alpine": "Alpine Stillness", "dunes": "Amber Dunes", "ocean": "Tidal Light",
                   "none": "Open Sky"}.get(style, "Smoky Mountain " + ("Night" if dark else "Ridges")),
         "gradient": ["#%02x%02x%02x" % color for color in stops],
@@ -455,6 +528,7 @@ def fallback_spec(now: datetime, weather: str, style="hills"):
         "mesh": {"style": "none", "density": 18, "opacity": .025},
         "grain": .009, "vignette": .22, "mood": "hushed" if dark else "luminous",
     }
+    return scene_environment(spec, sky, snapshot)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -649,7 +723,7 @@ def build_scene(spec, mesh_enabled: bool = True, landscape_enabled: bool = True)
         "base": base, "glow_mask": glow_mask, "glow_c": glow_c,
         "glow_pulse": glow_pulse, "cel_tile": cel_tile, "cel_cfg": cel_cfg,
         "stars": stars, "mesh": mesh if mesh_style != "none" else None,
-        "grain": grain, "vig": vig,
+        "grain": grain, "vig": vig, "moonlight": clamp(num(spec.get("moonlight"), 0), 0, .15),
         "landscape": build_landscape(spec, stops) if landscape_enabled else None,
     }
 
@@ -662,6 +736,9 @@ def build_landscape(spec, stops):
     height = clamp(num(cfg.get("height"), .2), .1, .3)
     mist = clamp(num(cfg.get("mist"), .5), 0, 1)
     daylight = 0 if num(spec.get("stars"), 0) > 0 else 1
+    if "sky_phase" in spec:
+        daylight = {"day": 1, "civil-twilight": .6, "nautical-twilight": .25,
+                    "astronomical-twilight": .1, "night": 0}.get(spec["sky_phase"], daylight)
     shadow = [stops[0][i]*.22 + stops[1][i]*.15 for i in range(3)]
     horizon = [v*(.38 + .62*daylight) for v in stops[-1]]
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -700,7 +777,7 @@ def build_landscape(spec, stops):
         depth = index*.5
         points = [(px, round(ridge_at(px/max(1, H), depth)*H))
                   for px in range(0, W+step, step)]
-        fog = clamp((.72-depth*.28)*(.65+mist*.55), 0, .9)
+        fog = clamp((.72-depth*.28)*(.65+mist*.55)*num(cfg.get("fog_scale"), 1), 0, .9)
         if style == "hills":
             material = (31, 56, 48) if daylight else (6, 11, 15)
             air = [horizon[i]*.52+stops[min(2,len(stops)-1)][i]*(.82 if daylight else .3)*.48 for i in range(3)]
@@ -799,6 +876,9 @@ def compose(scene, t: float, frame_seed: int) -> Image.Image:
         img = Image.alpha_composite(img, scene["landscape"])
 
     img = img.convert("RGB")
+    moonlight = clamp(num(scene.get("moonlight"), 0), 0, .15)
+    if moonlight > 0:
+        img = Image.blend(img, Image.new("RGB", img.size, (148, 177, 218)), moonlight)
 
     # shimmering film grain (per-frame seed)
     if scene["grain"] > 0:
@@ -951,7 +1031,9 @@ def main(argv=None):
             weather = presentation['previewScenario']
         preview_scale = min(1, 1280 / W, 720 / H)
         W, H = max(1, round(W * preview_scale)), max(1, round(H * preview_scale))
-        spec = background_spec(clock, cfg, weather) or fallback_spec(clock, weather)
+        spec = (background_spec(clock, cfg, weather, snapshot)
+                or (fallback_spec(clock, weather, snapshot=snapshot) if snapshot is not None
+                    else fallback_spec(clock, weather)))
         spec = customize_fallback_spec(spec, cfg.get("scene_customization"))
         image = compose(build_scene(spec, cfg["mesh_enabled"], cfg["landscape_enabled"]), 0, 0)
         image = composite_selected_pack(image, cfg)
@@ -960,7 +1042,7 @@ def main(argv=None):
         image.save(args.preview_output)
         print(f"preview {args.preview_output}")
         return 0
-    themed = background_spec(datetime.now(), cfg, weather)
+    themed = background_spec(datetime.now(), cfg, weather, snapshot)
     if themed is None:
         themed = theme_spec(datetime.now(), cfg, snapshot)
     if themed is not None:
@@ -972,9 +1054,11 @@ def main(argv=None):
             if not isinstance(spec, dict) or not isinstance(spec.get("gradient"), list) or len(spec["gradient"]) < 2:
                 raise ValueError("invalid cached sky")
         except (OSError, ValueError, KeyError, TypeError):
-            spec = fallback_spec(datetime.now(), weather)
+            spec = (fallback_spec(datetime.now(), weather, snapshot=snapshot) if snapshot is not None
+                    else fallback_spec(datetime.now(), weather))
     else:
         spec = get_spec(weather, cfg, snapshot)
+    spec = scene_environment(spec, scene_sky_state(datetime.now(), snapshot), snapshot)
     document = build_scene_document(spec, snapshot, cfg)
     document["sceneLibrary"] = build_scene_library()
     document["packs"] = build_pack_catalog()
@@ -985,8 +1069,9 @@ def main(argv=None):
             if not isinstance(automatic, dict) or not isinstance(automatic.get("gradient"), list):
                 raise ValueError("invalid cached automatic art")
         except (OSError, ValueError, KeyError, TypeError):
-            automatic = fallback_spec(datetime.now(), weather)
-    document["automaticSpec"] = automatic
+            automatic = (fallback_spec(datetime.now(), weather, snapshot=snapshot) if snapshot is not None
+                         else fallback_spec(datetime.now(), weather))
+    document["automaticSpec"] = scene_environment(automatic, scene_sky_state(datetime.now(), snapshot), snapshot)
     write_scene(CACHE_DIR / "scene.json", document)
     if args.refresh_scene:
         print(f"published {CACHE_DIR / 'scene.json'}")
