@@ -17,8 +17,8 @@ for file in dynwall dynwall-settings dynwall_slideshow.py dynwall_weather.py \
             systemd/dynwall.service systemd/dynwall.timer; do
     [ -f "$REPO/$file" ] || { echo "missing: $file" >&2; exit 1; }
 done
-python3 -c 'import PIL, requests' || {
-    echo "Install python3-pil and python3-requests" >&2; exit 1;
+python3 -c 'import PIL' || {
+    echo "Install python3-pil (Pillow)" >&2; exit 1;
 }
 
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user" \
@@ -29,11 +29,6 @@ cp "$REPO/dynwall-settings.desktop" "$HOME/.local/share/applications/dynwall-set
 for unit in dynwall.service dynwall.timer; do
     cp "$REPO/systemd/$unit" "$HOME/.config/systemd/user/$unit"
 done
-if [ ! -f "$HOME/.config/dynwall/env" ]; then
-    cp "$REPO/.env.example" "$HOME/.config/dynwall/env"
-    chmod 600 "$HOME/.config/dynwall/env"
-fi
-
 # Explicit migration away from the old Shell actor and PNG cycling service.
 systemctl --user disable --now dynwall-play.service 2>/dev/null || true
 if command -v gnome-extensions >/dev/null 2>&1; then

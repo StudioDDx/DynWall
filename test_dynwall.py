@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Unit tests for dynwall's pure functions and spec-cache round trip.
+"""Unit tests for dynwall's pure functions.
 
 Run: python3 test_dynwall.py
 """
 
 import json
-import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +23,7 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(dynwall.hex_rgb("#ff0080"), (255, 0, 128))
         self.assertEqual(dynwall.hex_rgb("00ff00"), (0, 255, 0))
 
-    def test_hex_rgb_tolerates_bad_llm_colors(self):
+    def test_hex_rgb_tolerates_bad_colors(self):
         fb = (136, 136, 136)
         self.assertEqual(dynwall.hex_rgb("red"), fb)
         self.assertEqual(dynwall.hex_rgb("#ff00"), fb)
@@ -56,43 +55,6 @@ class TestHelpers(unittest.TestCase):
         self.assertTrue(1 <= cfg["frames"] <= 120)
 
 
-class TestSpecCache(unittest.TestCase):
-    def test_default_prompt_edits_invalidate_the_art_cache(self):
-        with tempfile.TemporaryDirectory() as td, \
-             patch.object(dynwall, "CACHE_DIR", Path(td)), \
-             patch.object(dynwall, "SPEC_CACHE", Path(td) / "spec.json"), \
-             patch.object(dynwall, "llm_spec", return_value=None) as llm:
-            cfg = dict(dynwall.DEFAULTS, allow_network=False)
-            with patch.object(dynwall, "get_default_prompt", return_value="Paint a copper sky"):
-                dynwall.get_spec("clear", cfg)
-                dynwall.get_spec("clear", cfg)
-            with patch.object(dynwall, "get_default_prompt", return_value="Paint a teal sky"):
-                dynwall.get_spec("clear", cfg)
-            self.assertEqual(llm.call_count, 2)
-
-    def test_cache_key_is_stable_across_calls(self):
-        """Regression: hash() is process-salted; key must be deterministic."""
-        with tempfile.TemporaryDirectory() as td:
-            dynwall.CACHE_DIR = Path(td)
-            dynwall.SPEC_CACHE = Path(td) / "spec.json"
-            cfg = dict(dynwall.DEFAULTS)
-            cfg["allow_network"] = False
-            calls = []
-            orig = dynwall.llm_spec
-            dynwall.llm_spec = lambda *a: (calls.append(1), None)[1]
-            try:
-                s1 = dynwall.get_spec("sunny", cfg)
-                s2 = dynwall.get_spec("sunny", cfg)
-            finally:
-                dynwall.llm_spec = orig
-            self.assertEqual(s1, s2)
-            self.assertEqual(len(calls), 1, "second get_spec must hit the cache")
-            data = json.loads(dynwall.SPEC_CACHE.read_text())
-            prompt_hash = data["key"].rsplit("|", 1)[-1]
-            self.assertEqual(len(prompt_hash), 64)
-            int(prompt_hash, 16)  # must be a sha256 hex digest
-
-
 class TestArtDirection(unittest.TestCase):
     def test_vignette_keeps_the_center_bright_and_gently_darkens_edges(self):
         spec = {"gradient": ["#a0a0a0", "#a0a0a0"], "mesh": {"style": "none"},
@@ -102,20 +64,6 @@ class TestArtDirection(unittest.TestCase):
         self.assertGreater(image.getpixel((80, 40))[0], 155)
         self.assertTrue(130 < image.getpixel((0, 0))[0] < image.getpixel((80, 40))[0])
 
-    def test_custom_prompt_keeps_the_renderers_contract_and_actual_canvas(self):
-        cfg = dict(dynwall.DEFAULTS, prompt="Give the evening a copper glow.", width=2560, height=1440)
-        prompt = dynwall.build_art_prompt(datetime(2026, 10, 30, 18, 15), "Observed light rain", cfg)
-        self.assertIn(cfg["prompt"], prompt)
-        self.assertIn("2026-10-30", prompt)
-        self.assertIn("18:15", prompt)
-        self.assertIn("2560x1440", prompt)
-        self.assertIn("Observed light rain", prompt)
-        for field in ('"gradient"', '"landscape"', '"celestial"', '"gradient_positions"'):
-            self.assertIn(field, prompt)
-
-    def test_shipped_prompt_matches_the_embedded_fallback(self):
-        shipped = (Path(__file__).parent / "default_prompt.txt").read_text().strip()
-        self.assertEqual(dynwall.EMBEDDED_DEFAULT_PROMPT.strip(), shipped)
 
     def test_offline_scenes_have_rich_distinct_day_phase_palettes(self):
         palettes = set()

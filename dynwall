@@ -2,8 +2,8 @@
 """Dynamic wallpaper generator + animator.
 
 Renders a 3840x1080 spanned wallpaper: time-of-day gradient + weather-reactive
-palette + geometric overlays, art-directed by an OpenAI model from the current
-time and live weather (cached ~1 call/hour; deterministic fallback offline).
+palette + geometric overlays, using deterministic sun-elevation palettes,
+seasonal themes and local TopWeather observations. All art direction is offline.
 
 Modes:
   dynwall              render one still, apply as wallpaper
@@ -14,7 +14,6 @@ Motion: twinkling stars, breathing glow, slowly drifting celestial disc,
 shimmering film grain. Frames are pre-rendered (cheap to cycle).
 """
 
-import hashlib
 import copy
 import argparse
 import json
@@ -35,41 +34,17 @@ from dynwall_weather import load_weather, weather_description, build_scene_docum
 
 W, H = 3840, 1080
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dynwall"
-SPEC_CACHE = CACHE_DIR / "spec.json"
 OUT_PNG = CACHE_DIR / "wall.png"
 FRAMES_DIR = CACHE_DIR / "frames"
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "dynwall" / "config.json"
 FRAME_SECONDS = 1.5  # dwell per frame when playing
 
-PROVIDERS = {
-    "openai": {
-        "url": "https://api.openai.com/v1/chat/completions",
-        "default_model": "gpt-5.4-nano",
-        "env_key": "OPENAI_API_KEY",
-    },
-    "openrouter": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "default_model": "openai/gpt-5.4-nano",
-        "env_key": "OPENROUTER_API_KEY",
-    },
-    "custom": {
-        "url": "",  # resolved at runtime from cfg["base_url"]
-        "default_model": "",
-        "env_key": "",
-    },
-}
 
 DEFAULTS = {
     "enabled": True,
-    "provider": "openai",
-    "api_key": "",
-    "base_url": "",
-    "model": "",
-    "prompt": "",
     "theme": "",
     "theme_until": "",
     "background": "auto",
-    "allow_network": True,
     "allow_animation": True,
     "seasonal_effects": True,
     "frames": 24,
@@ -81,41 +56,6 @@ DEFAULTS = {
     "weather_fps": 30,
     "weather_quality": "balanced",
 }
-
-# Embedded copy of default_prompt.txt (kept in sync; used if the file is missing).
-EMBEDDED_DEFAULT_PROMPT = """\
-You are the creative director of a living Ubuntu desktop landscape. Make a distinctive, beautifully composed environment that feels alive and remains comfortable to work in.
-
-Explore luminous gradients, atmospheric perspective, rich but restrained color, soft light, deep shadows and subtle texture. Draw inspiration from the local time, month and observed weather. Give dawn a sense of emergence, daylight an open spaciousness, dusk a lingering warmth and night a quiet depth. Seasonal colors can inspire the palette without turning every scene into the same postcard.
-
-Use a coherent color story: a deep upper sky, a supporting middle tone, and a luminous horizon. Choose a distinct low panoramic scene: mist-separated hills, snow-covered alpine peaks, warm sand dunes, an open ocean horizon, or sky alone. Use landscape style hills, alpine, dunes, ocean, or none respectively. Leave most of the canvas to the sky. Place a restrained sun or moon away from monitor seams. Make cloud lighting, landscape color and glow feel like parts of the same scene. Keep stars delicate, grain subtle and vignettes gentle. Prefer open atmosphere to busy geometric patterns.
-
-Take creative risks with color and mood: copper and slate, apricot and teal, plum and rose, silver and indigo, or another carefully balanced combination. Vary the composition rather than simply changing its title. Surprise occasionally, leave room to breathe, and have fun. The engine supplies weather motion and seasonal events; choose the visual direction that makes them feel at home."""
-
-RENDERER_CONTRACT = """\
-Return only one valid JSON object, without Markdown or comments, matching this renderer contract:
-{
-  "title": "short poetic scene name",
-  "gradient": ["#132d48", "#376079", "#8da8ae", "#d6b994", "#ecd1a6"],
-  "gradient_positions": [0.0, 0.35, 0.65, 0.85, 1.0],
-  "accent": "#d6aa68",
-  "glow": {"color": "#ffe0af", "x": 0.73, "y": 0.38, "size": 1.0, "intensity": 0.5, "pulse": 0.03},
-  "celestial": {"type": "sun", "x": 0.73, "y": 0.38, "size": 0.035, "drift": 0.005},
-  "landscape": {"style": "hills", "height": 0.2, "mist": 0.5},
-  "stars": 0,
-  "mesh": {"style": "none", "density": 18, "opacity": 0.03},
-  "grain": 0.009,
-  "vignette": 0.2,
-  "mood": "one word"
-}
-The values above illustrate structure, not a palette to copy. Choose your own composition.
-Use 2-5 six-digit hex gradient colors and matching strictly increasing positions in [0,1].
-Glow may be null; x/y [0,1], size [0.2,1.2], intensity [0,1], pulse [0,0.3].
-Celestial may be null; type sun/moon, size [0.03,0.15], drift [0,0.05].
-Landscape style hills/alpine/dunes/ocean/none, height [0.1,0.3], mist [0,1]. Stars [0,600], only for darkness.
-Mesh style none/lines/lowpoly, density [10,28], opacity [0.02,0.16]. Grain [0,0.06], vignette [0,1].
-Prefer gentle grain (<=0.015), vignette (<=0.3), restrained celestial size and unhurried motion.
-The renderer controls observed cloud cover, rain, snow, solar lighting and seasonal scenery independently. Do not invent weather measurements or unsupported objects."""
 
 
 def _bool(v, default):
@@ -156,15 +96,9 @@ def load_config() -> dict:
         except Exception as e:
             print(f"config: ignoring unreadable {CONFIG_FILE} ({e})", file=sys.stderr)
 
-    provider = str(raw.get("provider", cfg["provider"])).lower()
-    cfg["provider"] = provider if provider in ("openai", "openrouter", "custom", "none") else DEFAULTS["provider"]
-    cfg["api_key"] = raw["api_key"] if isinstance(raw.get("api_key"), str) else ""
-    cfg["base_url"] = raw["base_url"].strip() if isinstance(raw.get("base_url"), str) else ""
-    cfg["model"] = raw["model"] if isinstance(raw.get("model"), str) else ""
-    cfg["prompt"] = raw["prompt"] if isinstance(raw.get("prompt"), str) else ""
     for k in ("theme", "theme_until", "background"):
         cfg[k] = raw[k] if isinstance(raw.get(k), str) else ""
-    for k in ("enabled", "allow_network", "allow_animation", "mesh_enabled", "seasonal_effects", "landscape_enabled"):
+    for k in ("enabled", "allow_animation", "mesh_enabled", "seasonal_effects", "landscape_enabled"):
         cfg[k] = _bool(raw.get(k), DEFAULTS[k])
     cfg["frames"] = _int(raw.get("frames"), DEFAULTS["frames"], 1, 120)
     cfg["frame_seconds"] = _float(raw.get("frame_seconds"), DEFAULTS["frame_seconds"], 0.5, 10.0)
@@ -176,37 +110,14 @@ def load_config() -> dict:
         cfg["weather_quality"] = "balanced"
 
     from dynwall_living import normalize_living_config
-    cfg.update(normalize_living_config({**raw, **cfg}))
+    supported = normalize_living_config(cfg)
+    supported.update({key: value for key, value in raw.items() if key in supported})
+    cfg.update(normalize_living_config({**supported, **cfg}))
 
-    if cfg["provider"] in ("openai", "openrouter"):
-        p = PROVIDERS[cfg["provider"]]
-        cfg["api_key"] = os.environ.get(p["env_key"], "").strip() or cfg["api_key"]
-        if not cfg["model"]:
-            cfg["model"] = p["default_model"]
     return cfg
 
 
-def get_default_prompt() -> str:
-    """Load default_prompt.txt shipped next to the script; embedded copy as fallback."""
-    try:
-        return (Path(__file__).resolve().parent / "default_prompt.txt").read_text()
-    except Exception:
-        return EMBEDDED_DEFAULT_PROMPT
-
-
 # ── context ──────────────────────────────────────────────────────────────────
-
-def get_weather(allow_network: bool = True):
-    if not allow_network:
-        return "unknown"
-    try:
-        import requests
-        r = requests.get("https://wttr.in/?format=%t+%C", timeout=10)
-        r.raise_for_status()
-        return r.text.strip() or "unknown"
-    except Exception as e:
-        print(f"weather fetch failed ({e}); using 'unknown'", file=sys.stderr)
-        return "unknown"
 
 
 def scene_sky_state(now, snapshot):
@@ -360,99 +271,6 @@ def build_scene_library():
     return library
 
 
-def get_spec(weather: str, cfg: dict, snapshot=None) -> dict:
-    now = datetime.now()
-    background = background_spec(now, cfg, weather, snapshot)
-    if background is not None:
-        return background
-    themed = theme_spec(now, cfg, snapshot)
-    if themed is not None:
-        return themed
-    template = cfg.get("prompt") or get_default_prompt()
-    signature = f"{template}\n{RENDERER_CONTRACT}\n{cfg['width']}x{cfg['height']}"
-    key = f"{now:%Y-%m-%d-%H}|{weather}|{cfg['provider']}|{cfg['model']}|{hashlib.sha256(signature.encode()).hexdigest()}"
-
-    if SPEC_CACHE.exists():
-        try:
-            cached = json.loads(SPEC_CACHE.read_text())
-            if cached.get("key") == key:
-                return scene_environment(cached["spec"], scene_sky_state(now, snapshot), snapshot)
-        except Exception:
-            pass
-
-    spec = llm_spec(now, weather, cfg) or (fallback_spec(now, weather, snapshot=snapshot)
-                                         if snapshot is not None else fallback_spec(now, weather))
-    spec = scene_environment(spec, scene_sky_state(now, snapshot), snapshot)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    SPEC_CACHE.write_text(json.dumps({"key": key, "spec": spec}))
-    return spec
-
-
-def build_art_prompt(now: datetime, weather: str, cfg: dict) -> str:
-    template = cfg.get("prompt") or get_default_prompt()
-    context = {"time": f"{now:%Y-%m-%d %A %H:%M}", "weather": weather,
-               "width": str(cfg["width"]), "height": str(cfg["height"])}
-    for name, value in context.items():
-        template = template.replace("{" + name + "}", value)
-    return (f"{template}\n\n{RENDERER_CONTRACT}\n\n"
-            f"Local time: {context['time']}. Local month: {now:%B}.\n"
-            f"Observed weather: {weather}. Canvas: {cfg['width']}x{cfg['height']}.\n"
-            "This canvas can span monitors: avoid putting the focal disc exactly at x=0.5.")
-
-
-def llm_spec(now: datetime, weather: str, cfg: dict):
-    if not cfg.get("allow_network", True):
-        return None
-    provider = cfg.get("provider", "openai")
-    if provider == "none" or provider not in PROVIDERS:
-        return None
-
-    # Resolve endpoint URL and credentials.
-    if provider == "custom":
-        url = cfg.get("base_url", "").strip()
-        if not url:
-            print("LLM spec failed (custom provider: base_url is empty); using fallback", file=sys.stderr)
-            return None
-        # Normalise: append /chat/completions if the URL looks like a bare base URL.
-        if not url.rstrip("/").endswith("/chat/completions"):
-            url = url.rstrip("/") + "/chat/completions"
-        env_key_val = ""
-        default_model = ""
-    else:
-        p = PROVIDERS[provider]
-        url = p["url"]
-        env_key_val = os.environ.get(p["env_key"], "").strip()
-        default_model = p["default_model"]
-
-    key = env_key_val or cfg.get("api_key", "")
-    model = cfg.get("model") or default_model
-    if not key and provider != "custom":
-        return None
-
-    prompt = build_art_prompt(now, weather, cfg)
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    if provider == "openrouter":
-        headers["HTTP-Referer"] = "dynwall"
-    try:
-        import requests
-        payload = {
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"},
-            "max_completion_tokens": 900,
-        }
-        if model:
-            payload["model"] = model
-        r = requests.post(url, headers=headers, json=payload, timeout=30)
-        r.raise_for_status()
-        spec = json.loads(r.json()["choices"][0]["message"]["content"])
-        # minimal validation
-        assert isinstance(spec["gradient"], list) and len(spec["gradient"]) >= 2
-        return spec
-    except Exception as e:
-        print(f"LLM spec failed ({e}); using fallback", file=sys.stderr)
-        return None
-
-
 def fallback_spec(now: datetime, weather: str, style="hills", snapshot=None):
     """Solar palettes when located; preserve the smooth local-clock fallback."""
     sky = scene_sky_state(now, snapshot)
@@ -536,7 +354,7 @@ def fallback_spec(now: datetime, weather: str, style="hills", snapshot=None):
 def hex_rgb(s, fallback=(136, 136, 136)):
     """Parse '#rrggbb' (with/without '#') to an (r, g, b) tuple.
 
-    LLM specs are untrusted: malformed or short strings fall back to gray
+    Scene specs may be malformed: malformed or short strings fall back to gray
     instead of crashing the render.
     """
     try:
@@ -549,7 +367,7 @@ def hex_rgb(s, fallback=(136, 136, 136)):
 
 
 def num(v, default):
-    """Coerce LLM output to a float; handles '0.06-0.12' style ranges."""
+    """Coerce scene values to a float; handles '0.06-0.12' style ranges."""
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -1056,35 +874,16 @@ def main(argv=None):
         image.save(args.preview_output)
         print(f"preview {args.preview_output}")
         return 0
-    themed = background_spec(datetime.now(), cfg, weather, snapshot)
-    if themed is None:
-        themed = theme_spec(datetime.now(), cfg, snapshot)
-    if themed is not None:
-        spec = themed
-    elif args.refresh_scene:
-        # Settings changes never spend API tokens or touch the desktop image.
-        try:
-            spec = json.loads(SPEC_CACHE.read_text())["spec"]
-            if not isinstance(spec, dict) or not isinstance(spec.get("gradient"), list) or len(spec["gradient"]) < 2:
-                raise ValueError("invalid cached sky")
-        except (OSError, ValueError, KeyError, TypeError):
-            spec = (fallback_spec(datetime.now(), weather, snapshot=snapshot) if snapshot is not None
-                    else fallback_spec(datetime.now(), weather))
-    else:
-        spec = get_spec(weather, cfg, snapshot)
+    now = datetime.now()
+    spec = (background_spec(now, cfg, weather, snapshot)
+            or theme_spec(now, cfg, snapshot)
+            or fallback_spec(now, weather, snapshot=snapshot))
     spec = scene_environment(spec, scene_sky_state(datetime.now(), snapshot), snapshot)
     document = build_scene_document(spec, snapshot, cfg)
     document["sceneLibrary"] = build_scene_library()
     document["packs"] = build_pack_catalog()
-    automatic = theme_spec(datetime.now(), original_cfg, snapshot)
-    if automatic is None:
-        try:
-            automatic = json.loads(SPEC_CACHE.read_text())["spec"]
-            if not isinstance(automatic, dict) or not isinstance(automatic.get("gradient"), list):
-                raise ValueError("invalid cached automatic art")
-        except (OSError, ValueError, KeyError, TypeError):
-            automatic = (fallback_spec(datetime.now(), weather, snapshot=snapshot) if snapshot is not None
-                         else fallback_spec(datetime.now(), weather))
+    automatic = (theme_spec(now, original_cfg, snapshot)
+                 or fallback_spec(now, weather, snapshot=snapshot))
     document["automaticSpec"] = scene_environment(automatic, scene_sky_state(datetime.now(), snapshot), snapshot)
     write_scene(CACHE_DIR / "scene.json", document)
     if args.refresh_scene:
