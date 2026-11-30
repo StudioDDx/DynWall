@@ -33,13 +33,13 @@ class BackgroundTests(unittest.TestCase):
             stale = cache / 'spec.json'
             stale.write_text(json.dumps({'spec': {'gradient': ['#ffffff', '#ffffff']}}))
             cfg = dict(app.DEFAULTS, background='alpine', theme='halloween')
-            with patch.object(app, 'CACHE_DIR', cache), patch.object(app, 'SPEC_CACHE', stale), \
+            with patch.object(app, 'CACHE_DIR', cache), \
                  patch.object(app, 'load_config', return_value=cfg), \
                  patch.object(app, 'load_weather', return_value=None), \
-                 patch.object(app, 'set_wallpaper', side_effect=AssertionError('wallpaper')), \
-                 patch.object(app, 'llm_spec', side_effect=AssertionError('network')):
+                 patch.object(app, 'set_wallpaper', side_effect=AssertionError('wallpaper')):
                 self.assertEqual(app.main(['--refresh-scene']), 0)
-                selected = app.get_spec('clear', cfg)
+                selected = app.background_spec(datetime(2026, 10, 31, 12), cfg, 'clear')
+                self.assertEqual(len(selected['gradient']), 5)
             published = json.loads((cache / 'scene.json').read_text())
             self.assertEqual(published['spec']['landscape']['style'], 'alpine')
             self.assertEqual(selected['landscape']['style'], 'alpine')

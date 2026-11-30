@@ -114,15 +114,14 @@ class SceneAstronomyTests(unittest.TestCase):
             def now(cls, tz=None):
                 return fixed
         cfg = dict(app.DEFAULTS, background='alpine', width=160, height=90,
-                   allow_animation=True, provider='none')
+                   allow_animation=True)
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td)
             with patch.object(app, 'datetime', Clock), patch.object(app, 'load_config', return_value=cfg), \
                  patch.object(app, 'load_weather', return_value=self.snapshot()), \
-                 patch.object(app, 'CACHE_DIR', cache), patch.object(app, 'SPEC_CACHE', cache / 'spec.json'), \
+                 patch.object(app, 'CACHE_DIR', cache), \
                  patch.object(app, 'render_frames') as frames, \
-                 patch.object(app, 'set_wallpaper', side_effect=AssertionError('desktop write')), \
-                 patch.object(app, 'llm_spec', side_effect=AssertionError('network')):
+                 patch.object(app, 'set_wallpaper', side_effect=AssertionError('desktop write')):
                 self.assertEqual(app.main(['--refresh-scene']), 0)
                 document = json.loads((cache / 'scene.json').read_text())
                 self.assertEqual(document['schemaVersion'], 1)
@@ -138,21 +137,14 @@ class SceneAstronomyTests(unittest.TestCase):
                     self.assertEqual(app.main(['--preview-output', str(cache / 'preview.png')]), 0)
                     self.assertEqual(build.call_args.args[0]['celestial']['type'], 'moon')
 
-    def test_get_spec_automatic_fallback_uses_snapshot(self):
-        fixed = self.when(hour=21)
-        class Clock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed
-        with tempfile.TemporaryDirectory() as td:
-            with patch.object(app, 'datetime', Clock), patch.object(app, 'CACHE_DIR', Path(td)), \
-                 patch.object(app, 'SPEC_CACHE', Path(td) / 'spec.json'), \
-                 patch.object(app, 'llm_spec', return_value=None):
-                spec = app.get_spec('clear', dict(app.DEFAULTS), self.snapshot())
-                cached = app.get_spec('clear', dict(app.DEFAULTS), self.snapshot())
+    def test_automatic_fallback_uses_snapshot_deterministically(self):
+        when = self.when(hour=21)
+        spec = app.fallback_spec(when, 'clear', snapshot=self.snapshot())
+        again = app.fallback_spec(when, 'clear', snapshot=self.snapshot())
+        self.assertEqual(spec['sky_phase'], 'day')
         self.assertEqual(spec['celestial']['type'], 'sun')
-        self.assertEqual(spec['gradient'][0], '#234961')
-        self.assertEqual(cached, spec)
+        self.assertEqual(again, spec)
+        self.assertNotIn('sky_phase', app.fallback_spec(when, 'clear'))
 
 
 if __name__ == '__main__':

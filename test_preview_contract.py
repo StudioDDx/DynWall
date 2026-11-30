@@ -29,7 +29,7 @@ class PreviewContractTests(unittest.TestCase):
   original_fallback=m.fallback_spec
   def deterministic(*args,**kwargs):
    spec=original_fallback(*args,**kwargs);spec['grain']=0;return spec
-  cfg=living.normalize_living_config(dict(m.DEFAULTS,provider='none',allow_network=False,width=96,height=54))
+  cfg=living.normalize_living_config(dict(m.DEFAULTS,width=96,height=54))
   with tempfile.TemporaryDirectory()as td:
    base=Path(td);output=base/'preview.png'
    with patch.object(m,'load_config',return_value=cfg),patch.object(m,'CACHE_DIR',base),patch.object(m,'load_weather',return_value=None),patch.object(m,'datetime',Clock),patch.object(m,'fallback_spec',side_effect=deterministic),patch.object(m.time,'time',return_value=fixed.timestamp()):

@@ -31,15 +31,9 @@ WALLPAPER_PATH = Path(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.ca
 
 DEFAULTS = {
     "enabled": True,
-    "provider": "openai",
-    "api_key": "",
-    "base_url": "",
-    "model": "",
-    "prompt": "",
     "theme": "",
     "theme_until": "",
     "background": "auto",
-    "allow_network": True,
     "allow_animation": True,
     "seasonal_effects": True,
     "frames": 24,
@@ -52,25 +46,21 @@ DEFAULTS = {
     "weather_quality": "balanced",
 }
 
-PROVIDERS = ["openai", "openrouter", "custom", "none"]
 BACKGROUNDS = ["auto", "ridges", "alpine", "dunes", "ocean", "sky"]
-BACKGROUND_LABELS = ["Automatic / art director", "Smoky Mountain Ridges", "Alpine Stillness",
+BACKGROUND_LABELS = ["Automatic", "Smoky Mountain Ridges", "Alpine Stillness",
                      "Amber Dunes", "Tidal Light", "Open Sky"]
 BACKGROUND_DESCRIPTIONS = [
-    "Your AI art direction, offline sky palette, or selected seasonal theme.",
+    "Deterministic sky palettes and seasonal or holiday themes.",
     "Blue mountain ranges, mixed woodland and valley mist inspired by the Smokies.",
     "Snow-covered peaks, shaded rock faces and cool mountain air.",
     "Warm sand, sweeping crests and fine ripples under a wide sky.",
     "An open horizon with wind-driven water and broken sun or moon reflections.",
     "An uninterrupted sky with the full weather and sun/moon animation.",
 ]
-PROVIDER_LABELS = {"openai": "OpenAI", "openrouter": "OpenRouter",
-                   "custom": "Custom (Ollama / OmniRouter / …)", "none": "None (offline)"}
-DEFAULT_MODELS = {"openai": "gpt-5.4-nano", "openrouter": "openai/gpt-5.4-nano", "custom": "", "none": ""}
 
 
 def find_repo_dir():
-    """Locate the dynwall repo dir (where default_prompt.txt lives)."""
+    """Locate the dynwall repo dir containing the dynwall script."""
     candidates = []
     # Resolve the ~/.local/bin/dynwall symlink target.
     try:
@@ -81,30 +71,19 @@ def find_repo_dir():
     # Fall back to script-relative.
     candidates.append(os.path.dirname(os.path.realpath(__file__)))
     for d in candidates:
-        if d and os.path.isfile(os.path.join(d, "default_prompt.txt")):
+        if d and os.path.isfile(os.path.join(d, "dynwall")):
             return d
     return candidates[0] if candidates else None
 
 
-def load_default_prompt():
-    repo = find_repo_dir()
-    if repo:
-        try:
-            with open(os.path.join(repo, "default_prompt.txt"), encoding="utf-8") as f:
-                return f.read()
-        except OSError:
-            pass
-    return None
-
-
 def load_config():
     """Read config.json, tolerating a missing or corrupt file."""
-    cfg = dict(DEFAULTS)
+    cfg = normalize_living_config(DEFAULTS)
     try:
         with open(CONFIG_PATH, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            cfg.update({key: value for key, value in data.items() if key not in DEFAULTS})
+            cfg.update({key: value for key, value in data.items() if key in cfg and key not in DEFAULTS})
             for key, default in DEFAULTS.items():
                 value = data.get(key)
                 if type(value) is type(default) or (
@@ -128,10 +107,6 @@ def load_config():
     cfg["weather_fps"] = max(15, min(60, int(cfg["weather_fps"])))
     if cfg["weather_quality"] not in ("low", "balanced", "high"):
         cfg["weather_quality"] = "balanced"
-    if cfg["provider"] not in PROVIDERS:
-        cfg["provider"] = DEFAULTS["provider"]
-    if not isinstance(cfg.get("base_url"), str):
-        cfg["base_url"] = ""
     if cfg["background"] not in BACKGROUNDS:
         cfg["background"] = "auto"
     return normalize_living_config(cfg)
@@ -139,11 +114,13 @@ def load_config():
 
 def save_config(cfg):
     """Publish a complete, owner-only config while preserving the last good save."""
+    supported = normalize_living_config(DEFAULTS)
+    cfg = {key: value for key, value in cfg.items() if key in supported}
     os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
     temporary_path = None
     try:
         # A sibling file keeps replacement atomic; NamedTemporaryFile creates it
-        # with mode 0600 before any API key is written.
+        # with mode 0600 before any configuration is written.
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=CONFIG_DIR,
             prefix=".config.json.", suffix=".tmp", delete=False,
@@ -208,8 +185,8 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         scene_group = Adw.PreferencesGroup(
             title="Background",
-            description="Built-in scenes follow the time of day and live weather, without an API key. "
-                        "Automatic uses your art director or seasonal theme.",
+            description="Built-in scenes follow the time of day and local weather observations. "
+                        "Automatic uses offline palettes and seasonal themes.",
         )
         page.add(scene_group)
         self.background_row = Adw.ComboRow(title="Scene")
@@ -228,90 +205,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.background_row.connect("notify::selected", self._on_background_changed)
         self._on_background_changed()
 
-        # --- Provider group -------------------------------------------------
-        provider_group = Adw.PreferencesGroup(title="AI Provider")
-        page.add(provider_group)
-
-        self.provider_row = Adw.ComboRow(title="Provider")
-        model_list = Gtk.StringList.new([PROVIDER_LABELS[p] for p in PROVIDERS])
-        self.provider_row.set_model(model_list)
-        self.provider_row.set_selected(PROVIDERS.index(self.cfg["provider"]))
-        self.provider_row.connect("notify::selected", self._on_provider_changed)
-        provider_group.add(self.provider_row)
-
-        self.base_url_row = Adw.EntryRow(title="Base URL")
-        self.base_url_row.set_text(self.cfg.get("base_url", ""))
-        self.base_url_row.set_tooltip_text(
-            "OpenAI-compatible endpoint base URL, e.g. http://localhost:11434/v1  "
-            "or https://openrouter.ai/api/v1 — /chat/completions is appended automatically"
-        )
-        provider_group.add(self.base_url_row)
-
-        self.key_row = Adw.PasswordEntryRow(title="API key")
-        self.key_row.set_text(self.cfg["api_key"])
-        provider_group.add(self.key_row)
-
-        self.key_note = Gtk.Label(
-            label="Uses $OPENAI_API_KEY / $OPENROUTER_API_KEY first. A saved key is an optional fallback.",
-            xalign=0,
-            wrap=True,
-        )
-        self.key_note.add_css_class("dim-label")
-        self.key_note.add_css_class("caption")
-        self.key_note.set_margin_start(12)
-        self.key_note.set_margin_end(12)
-        self.key_note.set_margin_bottom(6)
-        provider_group.add(self.key_note)
-
-        self.model_row = Adw.EntryRow(title="Model")
-        self.model_row.set_text(self.cfg["model"])
-        provider_group.add(self.model_row)
-        self._update_model_placeholder()
-
-        # --- Prompt group ---------------------------------------------------
-        prompt_group = Adw.PreferencesGroup(
-            title="Art-director prompt",
-            description="Leave empty to use the built-in default prompt.",
-        )
-        page.add(prompt_group)
-
-        prompt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        prompt_box.set_margin_top(6)
-        prompt_box.set_margin_bottom(12)
-        prompt_box.set_margin_start(12)
-        prompt_box.set_margin_end(12)
-
-        scrolled = Gtk.ScrolledWindow(min_content_height=180, vexpand=False)
-        scrolled.set_has_frame(True)
-        self.prompt_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, monospace=True)
-        self.prompt_view.set_top_margin(6)
-        self.prompt_view.set_bottom_margin(6)
-        self.prompt_view.set_left_margin(6)
-        self.prompt_view.set_right_margin(6)
-        self.prompt_view.get_buffer().set_text(self.cfg["prompt"])
-        scrolled.set_child(self.prompt_view)
-        prompt_box.append(scrolled)
-
-        revert_btn = Gtk.Button(label="Revert to default prompt", halign=Gtk.Align.START)
-        revert_btn.add_css_class("flat")
-        revert_btn.connect("clicked", self._on_revert_prompt)
-        prompt_box.append(revert_btn)
-
-        prompt_row = Adw.PreferencesRow()
-        prompt_row.set_child(prompt_box)
-        prompt_group.add(prompt_row)
-
         # --- Behavior group -------------------------------------------------
         behavior_group = Adw.PreferencesGroup(title="Behavior")
         page.add(behavior_group)
-
-        self.network_row = Adw.SwitchRow(
-            title="Allow network access",
-            subtitle="Off stops Dynwall's API calls; TopWeather's local data remains available",
-        )
-        self.network_row.set_active(self.cfg["allow_network"])
-        self.network_row.connect("notify::active", lambda *_: self._update_sensitivity())
-        behavior_group.add(self.network_row)
 
         self.animation_row = Adw.SwitchRow(
             title="Native animated wallpaper",
@@ -403,60 +299,20 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     # --- helpers ------------------------------------------------------------
 
-    def _selected_provider(self):
-        return PROVIDERS[self.provider_row.get_selected()]
-
-    def _update_model_placeholder(self):
-        provider = self._selected_provider()
-        if provider == "custom":
-            self.model_row.set_tooltip_text(
-                "Model name served by your custom endpoint, e.g. llama3.2 or gpt-5.4-nano"
-            )
-        else:
-            default = DEFAULT_MODELS.get(provider, "")
-            self.model_row.set_tooltip_text(
-                f"Leave empty to use the default: {default}" if default
-                else "Model name (unused when provider is None)"
-            )
-
     def _update_sensitivity(self):
         enabled = self.master_row.get_active()
-        provider = self._selected_provider()
-        network = self.network_row.get_active()
-        sensitive = enabled and provider != "none" and network
-        is_custom = provider == "custom"
         self.background_row.set_sensitive(enabled)
-        self.network_row.set_sensitive(enabled)
         self.animation_row.set_sensitive(enabled)
-        self.base_url_row.set_visible(is_custom)
-        self.key_row.set_sensitive(enabled and provider not in ("none",))
-        self.model_row.set_sensitive(sensitive)
         self.fps_row.set_sensitive(enabled and self.animation_row.get_active())
         self.quality_row.set_sensitive(enabled and self.animation_row.get_active())
         self.seasonal_row.set_sensitive(enabled and self.animation_row.get_active())
-        # Update the key hint depending on provider.
-        if is_custom:
-            self.key_note.set_text(
-                "API key for the custom endpoint (optional for Ollama). Leave empty if the server requires none."
-            )
-        else:
-            self.key_note.set_text(
-                "Uses $OPENAI_API_KEY / $OPENROUTER_API_KEY first. A saved key is an optional fallback."
-            )
 
     def _collect(self):
-        buf = self.prompt_view.get_buffer()
         cfg = {
             "enabled": self.master_row.get_active(),
-            "provider": self._selected_provider(),
-            "api_key": self.key_row.get_text().strip(),
-            "base_url": self.base_url_row.get_text().strip(),
-            "model": self.model_row.get_text().strip(),
-            "prompt": buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip(),
             "theme": self.cfg["theme"],
             "theme_until": self.cfg["theme_until"],
             "background": BACKGROUNDS[self.background_row.get_selected()],
-            "allow_network": self.network_row.get_active(),
             "allow_animation": self.animation_row.get_active(),
             "seasonal_effects": self.seasonal_row.get_active(),
             "frames": self.cfg["frames"],
@@ -486,18 +342,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.scene_preview.set_filename(preview)
         self.scene_description.set_text(BACKGROUND_DESCRIPTIONS[selected] +
                                        " Preview shows illustrative daytime weather.")
-
-    def _on_provider_changed(self, *_):
-        self._update_model_placeholder()
-        self._update_sensitivity()
-
-    def _on_revert_prompt(self, _btn):
-        text = load_default_prompt()
-        if text is None:
-            self._toast("default_prompt.txt not found in the dynwall repo")
-            return
-        self.prompt_view.get_buffer().set_text(text.rstrip("\n"))
-        self._toast("Default prompt loaded — press Save to apply")
 
     def _do_save(self, refresh_scene=True):
         cfg = self._collect()

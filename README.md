@@ -1,6 +1,8 @@
 # DynWall
 
-A time-aware Smoky Mountains desktop wallpaper using a **systemd user service** and GNOME's native slideshow support. The GNOME Shell extension is no longer installed, enabled or needed. The existing Python/Pillow scene composer, landscape packs, optional AI direction, and cached TopWeather observations are retained.
+A time-aware Smoky Mountains desktop wallpaper using a **systemd user service** and GNOME's native slideshow support. The GNOME Shell extension is no longer installed, enabled or needed. The existing Python/Pillow scene composer, landscape packs and cached TopWeather observations are retained.
+
+Art direction is fully offline: deterministic sun-elevation palettes, seasonal/holiday themes and local landscape packs require no AI providers, credentials or network calls.
 
 ## Installation
 
@@ -9,7 +11,7 @@ git pull
 ./install.sh
 ```
 
-Run from a normal logged-in GNOME desktop session (not with `sudo`). Requires Python 3, Pillow, requests, and the GNOME wallpaper settings interface. Existing configuration in `~/.config/dynwall/config.json` is preserved.
+Run from a normal logged-in GNOME desktop session (not with `sudo`). Requires Python 3, Pillow, and the GNOME wallpaper settings interface. Existing configuration in `~/.config/dynwall/config.json` is preserved.
 
 Installation stops the retired `dynwall-play.service`, disables the old `dynwall@rucaradio` GNOME Shell extension if installed, enables `dynwall.timer`, and renders the initial wallpaper using `dynwall.service`. No extension ZIP packaging, logout or Shell restart is required.
 
@@ -165,8 +167,7 @@ clouds, precipitation, wind and the existing sun/moon placement:
 - **Tidal Light** — open water, a distant horizon and broken light reflections.
   Water advection follows integrated weather wind; slow swell continues in calm conditions.
 - **Open Sky** — uninterrupted atmosphere with no terrain.
-- **Automatic / art director** — retain the existing AI, offline fallback and
-  seasonal theme behavior.
+- **Automatic** — deterministic sun-elevation palettes and seasonal or holiday themes.
 
 The picker includes illustrative daytime previews rendered by the production
 shader. [Compare the scenes at day, dusk and night](docs/previews/background-library.jpg).
@@ -179,8 +180,8 @@ Turn off **Landscape depth** to hide terrain/water in any scene.
 
 The configuration key is `"background"`, accepting `"auto"` (default), `"ridges"`,
 `"alpine"`, `"dunes"`, `"ocean"` or `"sky"`. An explicit built-in scene takes
-precedence over AI and seasonal theme selection; choosing Automatic restores
-those settings. Existing configurations keep Automatic. Built-in palettes use
+precedence over seasonal theme selection; choosing Automatic restores
+that behavior. Existing configurations keep Automatic. Built-in palettes use
 local clock time; the existing GPU celestial positioning continues to use
 available observation coordinates and day/night information.
 
@@ -195,17 +196,16 @@ pale amber sunlight, copper hills and mist) and **Witching Hour** by night
 TopWeather's fresh day/night observation selects the version at each scene
 refresh; without that observation, local hours 07:00–18:00 select daytime.
 Clouds, wind, rain and snow retain the existing weather and
-seasonal animation. Both versions work without AI credentials.
+seasonal animation.
 Set `"theme": "halloween"` and `"theme_until": "2026-11-01"` in the configuration,
 then run `dynwall` to apply it. The cutoff is exclusive and uses the local date;
 normal art resumes on the first scheduled refresh on or after November 1.
 Set `"theme": ""` to stop it early, or leave `theme_until` empty for no cutoff.
 The settings app preserves these configuration fields when saving.
-The presets live in `themes/halloween-day.json` and `themes/halloween.json`;
-optional Halloween AI direction is available in `themes/halloween.txt`.
+The presets live in `themes/halloween-day.json` and `themes/halloween.json`.
 [See both versions rendered with clouds](docs/previews/halloween-day-night.jpg).
 
-`~/.config/dynwall/config.json` (owner-only; may contain an AI API key):
+`~/.config/dynwall/config.json` (owner-only):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -216,12 +216,8 @@ optional Halloween AI direction is available in `themes/halloween.txt`.
 | `weather_quality` | `"balanced"` | `low`, `balanced`, or `high` cloud detail |
 | `mesh_enabled` | `true` | Include the existing geometric sky treatment |
 | `landscape_enabled` | `true` | Include layered hills and atmospheric depth; turn off for sky only |
-| `background` | `"auto"` | Built-in scene selection; explicit scenes work offline and override AI/seasonal art |
+| `background` | `"auto"` | Built-in scene selection; explicit scenes work offline and override seasonal art |
 | `width` / `height` | `3840` / `1080` | Static fallback canvas; GPU follows monitor geometry |
-| `provider` | `"openai"` | AI art direction: `openai`, `openrouter`, or `none` |
-| `api_key` / `model` | `""` | Optional AI configuration; the provider's environment API key takes precedence over a saved key |
-| `prompt` | `""` | Empty uses `default_prompt.txt` |
-| `allow_network` | `true` | Allow Dynwall's own network calls; local TopWeather data still works when false |
 | `frames` / `frame_seconds` | `24` / `1.5` | Legacy PNG export settings; not GPU frame rate |
 
 Settings saves atomically replace the configuration with an owner-only file;
@@ -237,7 +233,7 @@ GPU workloads. No claim of adaptive GPU utilization or a battery-power budget.
 
 ```bash
 dynwall                  # refresh sky spec, publish scene, render/apply one still
-dynwall --refresh-scene  # publish cached sky + current local weather; no network/gsettings
+dynwall --refresh-scene  # recompute offline sky + current local weather; no network/gsettings
 dynwall --animate 24     # export legacy PNG frames only; not desktop animation
 ```
 
@@ -245,24 +241,13 @@ dynwall --animate 24     # export legacy PNG frames only; not desktop animation
 URI previously caused desktop/input stalls on Wayland. Settings no longer start
 that service.
 
-AI failure falls back to the deterministic palette; live weather animation does
-not depend on AI availability. Logs:
+Logs:
 
 ```bash
 journalctl --user -u dynwall.service
 journalctl --user -b | grep -i dynwall
 gnome-extensions info dynwall@rucaradio
 ```
-
-The art-direction prompt keeps your custom instructions and appends the renderer's
-JSON contract, actual canvas dimensions, local date/time and observed weather.
-The default prompt lives in `default_prompt.txt`; its embedded fallback matches.
-Changing the effective prompt or canvas invalidates the hourly art cache.
-Art specs may include `landscape: {style: "hills", height: 0.2, mist: 0.5}`;
-styles include `hills`, `alpine`, `dunes`, `ocean` and `none`. `none` omits the
-landscape, and the settings switch overrides art direction.
-Landscape height is bounded to 0.1–0.3 and mist to 0–1. Terrain is decorative,
-not a reconstruction of the observation location.
 
 ## Verification
 

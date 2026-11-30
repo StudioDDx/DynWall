@@ -31,64 +31,6 @@ class CliTests(unittest.TestCase):
              patch.object(module, "write_scene", side_effect=AssertionError("scene changed")):
             self.assertEqual(module.main([]), 0)
 
-    def test_environment_key_takes_precedence_over_saved_key(self):
-        module = _load_source("dynwall_env_config_test", ROOT / "dynwall")
-        with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "config.json"
-            path.write_text(json.dumps({"provider": "openai", "api_key": "saved-test-key"}))
-            with patch.object(module, "CONFIG_FILE", path), \
-                 patch.dict(os.environ, {"OPENAI_API_KEY": "environment-test-key"}):
-                self.assertTrue(module.load_config()["api_key"] == "environment-test-key")
-
-    def test_direct_art_generation_uses_environment_key_over_passed_config(self):
-        module = _load_source("dynwall_env_request_test", ROOT / "dynwall")
-        import requests
-        from datetime import datetime
-        scene = {"gradient": ["#123456", "#abcdef"]}
-        response = types.SimpleNamespace(raise_for_status=lambda: None,
-            json=lambda: {"choices": [{"message": {"content": json.dumps(scene)}}]})
-        used_environment = []
-        def post(_url, **kwargs):
-            used_environment.append(kwargs["headers"]["Authorization"] == "Bearer environment-test-key")
-            return response
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "environment-test-key"}), \
-             patch.object(requests, "post", side_effect=post):
-            result = module.llm_spec(datetime(2026, 10, 30), "clear",
-                dict(module.DEFAULTS, api_key="saved-test-key"))
-        self.assertEqual(result, scene)
-        self.assertEqual(used_environment, [True])
-
-    def test_custom_provider_normalises_base_url_and_skips_auth_when_keyless(self):
-        module = _load_source("dynwall_custom_provider_test", ROOT / "dynwall")
-        import requests
-        from datetime import datetime
-        scene = {"gradient": ["#123456", "#abcdef"]}
-        response = types.SimpleNamespace(raise_for_status=lambda: None,
-            json=lambda: {"choices": [{"message": {"content": json.dumps(scene)}}]})
-        calls = []
-        def post(url, **kwargs):
-            calls.append((url, kwargs["headers"], kwargs["json"]["model"]))
-            return response
-        with patch.object(requests, "post", side_effect=post):
-            result = module.llm_spec(datetime(2026, 10, 30), "clear",
-                dict(module.DEFAULTS, provider="custom", base_url="http://localhost:11434/v1",
-                     model="llama3.2", api_key=""))
-        self.assertEqual(result, scene)
-        self.assertEqual(calls[0][0], "http://localhost:11434/v1/chat/completions")
-        self.assertEqual(calls[0][1], {})  # no credentials configured: headerless request
-        self.assertEqual(calls[0][2], "llama3.2")
-        # An explicit /chat/completions endpoint is not double-appended.
-        with patch.object(requests, "post", side_effect=post):
-            module.llm_spec(datetime(2026, 10, 30), "clear",
-                dict(module.DEFAULTS, provider="custom",
-                     base_url="https://llm.example.com/api/v1/chat/completions", model="m"))
-        self.assertEqual(calls[1][0], "https://llm.example.com/api/v1/chat/completions")
-
-    def test_custom_provider_without_base_url_falls_back_quietly(self):
-        module = _load_source("dynwall_custom_nobase_test", ROOT / "dynwall")
-        result = module.llm_spec(datetime(2026, 10, 30), "clear",
-            dict(module.DEFAULTS, provider="custom", base_url=""))
-        self.assertIsNone(result)
 
     def test_invalid_numeric_settings_use_defaults(self):
         module = _load_source("dynwall_config_test", ROOT / "dynwall")
@@ -113,10 +55,9 @@ class CliTests(unittest.TestCase):
         module = _load_source("dynwall_zero_test", ROOT / "dynwall")
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td)
-            cfg = dict(module.DEFAULTS, provider="none", width=64, height=32)
+            cfg = dict(module.DEFAULTS, width=64, height=32)
             with patch.object(module, "CACHE_DIR", cache), \
                  patch.object(module, "FRAMES_DIR", cache / "frames"), \
-                 patch.object(module, "SPEC_CACHE", cache / "spec.json"), \
                  patch.object(module, "load_config", return_value=cfg), \
                  patch.object(module, "load_weather", return_value=None):
                 self.assertEqual(module.main(["--animate", "0"]), 0)
@@ -126,13 +67,11 @@ class CliTests(unittest.TestCase):
         module = _load_source("dynwall_cli_test", ROOT / "dynwall")
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td)
-            cfg = dict(module.DEFAULTS, provider="none", width=64, height=32)
+            cfg = dict(module.DEFAULTS, width=64, height=32)
             with patch.object(module, "CACHE_DIR", cache), \
                  patch.object(module, "OUT_PNG", cache / "wall.png"), \
-                 patch.object(module, "SPEC_CACHE", cache / "spec.json"), \
                  patch.object(module, "load_config", return_value=cfg), \
                  patch.object(module, "load_weather", return_value=None), \
-                 patch.object(module, "get_weather", side_effect=AssertionError("second weather poller called")), \
                  patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
                 self.assertEqual(module.main([]), 0)
             self.assertIsNone(json.loads((cache / "scene.json").read_text())["weather"])
@@ -144,7 +83,7 @@ class CliTests(unittest.TestCase):
             config = home / "config" / "dynwall"
             config.mkdir(parents=True)
             (config / "config.json").write_text(json.dumps({
-                "allow_network": False, "allow_animation": True,
+                "allow_animation": True,
                 "weather_fps": 45, "weather_quality": "high",
                 "seasonal_effects": False,
                 "landscape_enabled": False,
@@ -172,7 +111,9 @@ class CliTests(unittest.TestCase):
             self.assertTrue((cache / "dynwall/scene.json").exists(), "CLI must publish a GPU scene")
             scene = json.loads((cache / "dynwall/scene.json").read_text())
             self.assertEqual(scene["weather"]["current"]["cloudCover"], 85)
-            self.assertEqual(scene["spec"]["gradient"], ["#123456", "#abcdef"])
+            self.assertEqual(len(scene["spec"]["gradient"]), 5)
+            self.assertNotEqual(scene["spec"]["gradient"], ["#123456", "#abcdef"])
+            self.assertEqual(scene["automaticSpec"]["gradient"], scene["spec"]["gradient"])
             self.assertEqual(scene["spec"]["landscape"]["style"], "none")
             self.assertEqual(scene["renderer"], {"enabled": True, "fps": 45, "quality": "high", "seasonalEffects": False})
             self.assertFalse((cache / "dynwall/wall.png").exists())
@@ -267,9 +208,9 @@ class SettingsTests(unittest.TestCase):
         settings = self.settings
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "config.json"
-            original = '{"prompt":"old sky"}\n'
+            original = '{"background":"sky"}\n'
             path.write_text(original)
-            cfg = dict(settings.DEFAULTS, prompt="Evening sky", api_key="test-key")
+            cfg = dict(settings.DEFAULTS, background="alpine")
             replace = os.replace
             published = []
 
@@ -296,7 +237,7 @@ class SettingsTests(unittest.TestCase):
         for operation in ("fsync", "replace"):
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as td:
                 path = Path(td) / "config.json"
-                original = '{"prompt":"old sky"}\n'
+                original = '{"background":"sky"}\n'
                 path.write_text(original)
                 with patch.object(settings, "CONFIG_DIR", td), \
                      patch.object(settings, "CONFIG_PATH", str(path)), \
@@ -308,10 +249,10 @@ class SettingsTests(unittest.TestCase):
 
     def test_invalid_config_does_not_damage_previous_save(self):
         settings = self.settings
-        for invalid in ({"prompt": object()}, {"frame_seconds": float("nan")}):
+        for invalid in ({"background": object()}, {"frame_seconds": float("nan")}):
             with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as td:
                 path = Path(td) / "config.json"
-                original = '{"prompt":"old sky"}\n'
+                original = '{"background":"sky"}\n'
                 path.write_text(original)
                 with patch.object(settings, "CONFIG_DIR", td), \
                      patch.object(settings, "CONFIG_PATH", str(path)):
