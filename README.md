@@ -74,6 +74,17 @@ shadows remain baked into the original artwork**; this is a color/illumination
 approximation, not photorealistic dynamic scene relighting or a day/night sky
 replacement.
 
+Full-scene packs (manifest `"scene": "full"`) may declare `"celestial":
+"dynamic"` with authored day and night art and painterly sun/moon sprites.
+Those packs carry **no baked sun or moon**: the renderer composites the sun
+along its real daily arc (visible while above the horizon and within the
+painted WSW panorama), swaps in authored night art after nautical twilight,
+and draws the moon in its **real phase** — the lit side follows waxing and
+waning, from a full-disc sprite whose terminator the renderer carves from
+the ephemeris. Celestial positions refresh with each scheduled regeneration;
+within a generation the slideshow loops with moving fog while the bodies hold
+their current sky position.
+
 To revert, choose a different Landscape in DynWall Settings or clear the
 `landscape_pack` field in `~/.config/dynwall/config.json`, then run:
 
