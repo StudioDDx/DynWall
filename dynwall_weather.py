@@ -29,9 +29,11 @@ QUALITY_LEVELS = frozenset(("low", "balanced", "high"))
 
 _CANONICAL_CURRENT_FIELDS = (
     "cloudCover",
+    "humidity",
     "precipitation",
     "rain",
     "snowfall",
+    "visibilityKm",
     "windSpeedKmh",
     "windDirection",
     "weatherCode",
@@ -135,6 +137,7 @@ def _normalise_snapshot(snapshot: Any, now_seconds: float) -> dict[str, Any] | N
         "temp": (None, None),
         "feelsLike": (None, None),
         "humidity": (0, 100),
+        "visibilityKm": (0, None),
         "windSpeed": (0, None),
     }
     for field, (minimum, maximum) in number_rules.items():
@@ -214,10 +217,20 @@ def weather_description(snapshot: Mapping[str, Any] | None) -> str:
     unit = snapshot.get("unit")
     if temp and unit in ("c", "f"):
         conditions.append(f"{temp}°{unit.upper()}")
+        feels_like = _display_number(current.get("feelsLike"))
+        if feels_like and feels_like != temp:
+            conditions.append(f"feels like {feels_like}°{unit.upper()}")
 
     cloud_cover = _display_number(current.get("cloudCover"))
     if cloud_cover:
         conditions.append(f"{cloud_cover}% cloud cover")
+
+    humidity = _display_number(current.get("humidity"))
+    if humidity:
+        conditions.append(f"{humidity}% humidity")
+    visibility = _display_number(current.get("visibilityKm"))
+    if visibility:
+        conditions.append(f"{visibility} km visibility")
 
     precipitation = _display_number(current.get("precipitation"))
     rain = _display_number(current.get("rain"))

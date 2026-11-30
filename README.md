@@ -61,12 +61,18 @@ and published its replacement. Turning animation off leaves the selected
 cinematic artwork active as a single static frame instead of reverting to
 procedural terrain.
 
-When TopWeather provides latitude/longitude, approximate solar elevation
-controls cinematic ambient brightness and a restrained evening/night color
-grade. Cloud cover gently dims the image. Missing coordinates use coarse
-clock-hour fallback. **The sun, cabin lights and shadows remain baked into
-the original artwork**; this is a color/illumination approximation, not
-photorealistic dynamic scene relighting or a day/night sky replacement.
+When TopWeather provides latitude/longitude, topocentric solar elevation
+controls cinematic ambient brightness with smooth twilight-aware grading, and
+night scenes receive a subtle blue-silver moonlight lift scaled by the real
+lunar phase and moon elevation. Accuracy uses PyEphem when installed and an
+explicitly approximate pure-Python model otherwise; missing coordinates use
+the coarse clock-hour fallback. Cloud cover and humidity gently dim the image.
+Valley fog now moves as two depth layers with parallax, and its density and
+tint follow observed humidity, visibility, cloud cover and precipitation,
+warming at golden hour and cooling at night. **The sun, cabin lights and
+shadows remain baked into the original artwork**; this is a color/illumination
+approximation, not photorealistic dynamic scene relighting or a day/night sky
+replacement.
 
 To revert, choose a different Landscape in DynWall Settings or clear the
 `landscape_pack` field in `~/.config/dynwall/config.json`, then run:

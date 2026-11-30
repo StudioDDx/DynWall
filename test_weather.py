@@ -30,12 +30,15 @@ def valid_snapshot(fetched_at=10_000_000):
         "longitude": -83.0458,
         "current": {
             "temp": 12.5,
+            "feelsLike": 10.5,
             "desc": "Light rain",
             "isNight": False,
             "cloudCover": 73.25,
+            "humidity": 71.5,
             "precipitation": 0.375,
             "rain": 0.125,
             "snowfall": None,
+            "visibilityKm": 12.25,
             "windSpeedKmh": 17.75,
             "windDirection": 359.5,
             "weatherCode": 61,
@@ -92,9 +95,11 @@ class LoadWeatherTests(unittest.TestCase):
 
         for field in (
             "cloudCover",
+            "humidity",
             "precipitation",
             "rain",
             "snowfall",
+            "visibilityKm",
             "windSpeedKmh",
             "windDirection",
             "weatherCode",
@@ -154,6 +159,10 @@ class LoadWeatherTests(unittest.TestCase):
             ("longitude", -180.01),
             ("cloudCover", -0.01),
             ("cloudCover", 100.01),
+            ("humidity", -0.01),
+            ("humidity", 100.01),
+            ("visibilityKm", -0.01),
+            ("visibilityKm", math.inf),
             ("precipitation", -0.01),
             ("rain", math.inf),
             ("snowfall", True),
@@ -179,7 +188,10 @@ class WeatherDescriptionTests(unittest.TestCase):
 
         self.assertIn("Light rain", description)
         self.assertIn("12.5°C", description)
+        self.assertIn("feels like 10.5°C", description)
         self.assertIn("73.25% cloud cover", description)
+        self.assertIn("71.5% humidity", description)
+        self.assertIn("12.25 km visibility", description)
         self.assertIn("0.375 mm/h precipitation", description)
         self.assertIn("17.75 km/h wind", description)
         self.assertIn("359.5°", description)
