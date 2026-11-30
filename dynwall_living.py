@@ -213,7 +213,9 @@ def validate_pack_manifest(document):
     version = document.get('schemaVersion') if isinstance(document, dict) else None
     if isinstance(version, bool) or not isinstance(version, (int, float)) or version != 1:
         raise ValueError('Unsupported landscape pack version')
-    allowed = {'schemaVersion', 'id', 'name', 'horizon', 'foreground', 'layers', 'author', 'license', 'description', '$schema'}
+    allowed = {'schemaVersion', 'id', 'name', 'horizon', 'foreground', 'layers',
+               'scene', 'celestial', 'nightForeground', 'sunSprite', 'moonSprite',
+               'author', 'license', 'description', '$schema'}
     unknown = sorted(set(document) - allowed)
     if unknown:
         raise ValueError('Unsupported landscape pack fields: ' + ', '.join(unknown))
@@ -223,13 +225,24 @@ def validate_pack_manifest(document):
     if _number(horizon, -1, .1, .95) == -1 or not .1 <= horizon <= .95:
         raise ValueError('Pack horizon must be finite and between 0.1 and 0.95')
     foreground_path = str(_relative_asset(document.get('foreground')))
+    assets = {'foreground': foreground_path}
+    for field in ('nightForeground', 'sunSprite', 'moonSprite'):
+        if field in document:
+            assets[field] = str(_relative_asset(document[field]))
     if 'layers' in document:
         layers = document['layers']
         if not isinstance(layers, list) or len(layers) != DEPTH_LAYER_COUNT:
             raise ValueError('Layered packs require four depth-ordered PNGs')
-        paths = [str(_relative_asset(item)) for item in layers]
-        if len(set(paths)) != DEPTH_LAYER_COUNT or foreground_path in paths:
-            raise ValueError('Layered pack assets must have unique paths')
+        assets.update({f'layer-{index}': str(_relative_asset(item))
+                       for index, item in enumerate(layers)})
+    if len(set(assets.values())) != len(assets):
+        raise ValueError('Pack assets must have unique paths')
+    celestial = document.get('celestial')
+    if celestial is not None and celestial != 'dynamic':
+        raise ValueError('Pack celestial must be "dynamic"')
+    scene = document.get('scene')
+    if scene is not None and scene != 'full':
+        raise ValueError('Pack scene must be "full"')
     for key in ('author', 'license', 'description'):
         if key in document and (not isinstance(document[key], str) or len(document[key]) > 1000):
             raise ValueError(f'Pack {key} must be a string of at most 1000 characters')
@@ -293,6 +306,42 @@ def load_pack(path):
             image.verify()
     except (OSError, SyntaxError, Image.DecompressionBombError) as error:
         raise ValueError('Foreground image is corrupt') from error
+
+    def resolve_asset(field, label):
+        relative_asset = _relative_asset(document[field])
+        path = root.joinpath(*relative_asset.parts)
+        current = root
+        for part in relative_asset.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f'{label} symlinks are not allowed')
+        _regular(path, MAX_ASSET_BYTES)
+        return path
+
+    night_foreground = None
+    if 'nightForeground' in document:
+        night_foreground = resolve_asset('nightForeground', 'Night foreground')
+        try:
+            with Image.open(night_foreground) as image:
+                if image.format != 'PNG' or image.size != image_dimensions or getattr(image, 'is_animated', False):
+                    raise ValueError('Night foreground must be a static PNG aligned with the foreground')
+                image.verify()
+        except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+            raise ValueError('Night foreground image is corrupt') from error
+    sprites = {}
+    for field in ('sunSprite', 'moonSprite'):
+        if field in document:
+            sprite = resolve_asset(field, 'Celestial sprite')
+            try:
+                with Image.open(sprite) as image:
+                    if image.format != 'PNG' or image.mode != 'RGBA' or getattr(image, 'is_animated', False):
+                        raise ValueError('Celestial sprites must be static RGBA PNGs')
+                    if image.width > 8192 or image.height > 8192 or image.width * image.height > MAX_PIXELS:
+                        raise ValueError('Celestial sprite exceeds pack limits')
+                    image.verify()
+            except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+                raise ValueError('Celestial sprite image is corrupt') from error
+            sprites[field] = str(sprite)
     layers = []
     for asset_path in document.get('layers', []):
         relative_layer = _relative_asset(asset_path)
@@ -311,11 +360,19 @@ def load_pack(path):
         except (OSError, SyntaxError, Image.DecompressionBombError) as error:
             raise ValueError('Depth layer image is corrupt') from error
         layers.append(str(layer))
-    if sum(Path(p).stat().st_size for p in [str(foreground), *layers]) > MAX_PACK_TOTAL_BYTES:
+    pack_files = [str(foreground), str(night_foreground) if night_foreground else None,
+                  *sprites.values(), *layers]
+    if sum(Path(p).stat().st_size for p in pack_files if p) > MAX_PACK_TOTAL_BYTES:
         raise ValueError('Combined landscape assets exceed 96 MiB')
     metadata = {key: document[key] for key in ('author', 'license', 'description') if key in document}
     return {'schemaVersion': 1, 'id': pack_id, 'name': name.strip(), 'horizon': float(horizon),
-            'foreground': str(foreground), 'root': str(root), **({'layers':layers} if layers else {}), **metadata}
+            'foreground': str(foreground), 'root': str(root),
+            **({'layers':layers} if layers else {}),
+            **({'nightForeground': str(night_foreground)} if night_foreground else {}),
+            **sprites,
+            **({'celestial': document['celestial']} if 'celestial' in document else {}),
+            **({'scene': document['scene']} if 'scene' in document else {}),
+            **metadata}
 
 
 def _foreground(pack):
@@ -395,8 +452,16 @@ def import_pack(source, destination=None):
             image.save(handle, format='PNG')
             handle.flush()
             os.fsync(handle.fileno())
-        manifest = {key: pack[key] for key in ('schemaVersion','id','name','horizon','author','license','description') if key in pack}
+        manifest = {key: pack[key] for key in ('schemaVersion','id','name','horizon','author','license','description','celestial','scene') if key in pack}
         manifest['foreground'] = 'foreground.png'
+        if pack.get('nightForeground'):
+            manifest['nightForeground'] = 'night.png'
+            _write_private(staging / 'night.png', Path(pack['nightForeground']).read_bytes())
+        for field, filename in (('sunSprite', 'sprites/sun.png'), ('moonSprite', 'sprites/moon.png')):
+            if pack.get(field):
+                manifest[field] = filename
+                (staging / filename).parent.mkdir(parents=True, exist_ok=True)
+                _write_private(staging / filename, Path(pack[field]).read_bytes())
         if pack.get('layers'):
             manifest['layers'] = [f'layers/depth-{i}.png' for i in range(4)]
             for i, source in enumerate(pack['layers']):
@@ -423,12 +488,22 @@ def export_pack(pack, destination):
     temporary = Path(name)
     try:
         with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            manifest = {key: pack[key] for key in ('schemaVersion','id','name','horizon','author','license','description') if key in pack}
+            manifest = {key: pack[key] for key in ('schemaVersion','id','name','horizon','author','license','description','celestial','scene') if key in pack}
             manifest['foreground'] = 'foreground.png'
+            if pack.get('nightForeground'):
+                manifest['nightForeground'] = 'night.png'
+            for field, filename in (('sunSprite', 'sprites/sun.png'), ('moonSprite', 'sprites/moon.png')):
+                if pack.get(field):
+                    manifest[field] = filename
             if pack.get('layers'):
                 manifest['layers'] = [f'layers/depth-{i}.png' for i in range(4)]
             archive.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
             archive.write(pack['foreground'], 'foreground.png')
+            if pack.get('nightForeground'):
+                archive.write(pack['nightForeground'], 'night.png')
+            for field, filename in (('sunSprite', 'sprites/sun.png'), ('moonSprite', 'sprites/moon.png')):
+                if pack.get(field):
+                    archive.write(pack[field], filename)
             if pack.get('layers'):
                 for i, source in enumerate(pack['layers']):
                     archive.write(source, f'layers/depth-{i}.png')

@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 from PIL import Image, ImageChops
 
-from dynwall_cinematic import build_frames, _base_image, _sky_state, _fog_color, _fog_strength
+from dynwall_cinematic import (build_frames, _base_image, _sky_state, _fog_color,
+                               _fog_strength, _celestial_xy, _draw_celestial, _moon_sprite)
+from dynwall_astronomy import BodyState, MoonState, SkyState
 
 ROOT = Path(__file__).resolve().parent
 
@@ -120,6 +122,110 @@ class CinematicTests(unittest.TestCase):
             self.assertGreater(sum(day.getpixel((30, 20))),
                                sum(night.getpixel((30, 20))))
 
+
+class CelestialTests(unittest.TestCase):
+    KNOXVILLE = {"latitude": 35.95, "longitude": -83.92}
+
+    def test_projection_keeps_bodies_in_the_painted_sector(self):
+        size = (1600, 900)
+        afternoon = _sky_state(datetime(2026, 6, 21, 20, tzinfo=timezone.utc), self.KNOXVILLE)
+        morning = _sky_state(datetime(2026, 6, 21, 12, tzinfo=timezone.utc), self.KNOXVILLE)
+        xy = _celestial_xy(afternoon.sun.azimuth_deg, afternoon.sun.elevation_deg, size, .3)
+        self.assertIsNotNone(xy)
+        self.assertGreater(xy[0], size[0] / 2)  # west is the right half of a WSW panorama
+        self.assertLess(xy[1], size[1] * .3)   # above the distant ridgeline
+        self.assertIsNone(_celestial_xy(morning.sun.azimuth_deg, morning.sun.elevation_deg,
+                                        size, .3))
+
+    def test_moon_phase_mask_covers_the_illuminated_fraction(self):
+        for fraction, waxing in ((.5, True), (.75, True), (1.0, False), (.25, False)):
+            with self.subTest(fraction=fraction, waxing=waxing):
+                sprite = _moon_sprite(20, fraction, waxing)
+                cx, cy = sprite.width / 2, sprite.height / 2
+                lit = total = 0
+                lit_x = 0.0
+                for x in range(0, sprite.width, 2):
+                    for y in range(0, sprite.height, 2):
+                        if (x - cx) ** 2 + (y - cy) ** 2 <= 18 ** 2:
+                            total += 1
+                            if sprite.getpixel((x, y))[3] > 100:
+                                lit += 1
+                                lit_x += x
+                share = lit / total
+                self.assertAlmostEqual(share, fraction, delta=.12)
+                if .1 < fraction < .95:
+                    mean_x = lit_x / lit
+                    side = mean_x - cx
+                    self.assertGreater(side, 0) if waxing else self.assertLess(side, 0)
+
+    def test_draw_celestial_places_sun_and_moon_from_ephemeris_state(self):
+        state = SkyState(
+            sun=BodyState(azimuth_deg=220.0, elevation_deg=30.0, visible=True,
+                          angular_diameter_deg=.533),
+            moon=MoonState(azimuth_deg=250.0, elevation_deg=45.0, visible=True,
+                           angular_diameter_deg=.518, illuminated_fraction=.75,
+                           waxing=True, phase_angle_deg=120.0),
+            sky_phase="day")
+        size = (400, 225)
+        frame = _draw_celestial(Image.new("RGBA", size, (10, 10, 30, 255)),
+                                state, size, .3, {})
+        sun_x, sun_y = _celestial_xy(220.0, 30.0, size, .3)
+        self.assertGreater(frame.getpixel((round(sun_x), round(sun_y)))[0], 140)
+        moon_x, moon_y = _celestial_xy(250.0, 45.0, size, .3)
+        moon_pixel = frame.getpixel((round(moon_x), round(moon_y)))
+        self.assertGreater(moon_pixel[2], 140)  # cool pale moonlight
+
+    def test_new_moon_and_sun_below_horizon_draw_nothing(self):
+        state = SkyState(
+            sun=BodyState(azimuth_deg=220.0, elevation_deg=-12.0, visible=False,
+                          angular_diameter_deg=.533),
+            moon=MoonState(azimuth_deg=250.0, elevation_deg=45.0, visible=True,
+                           angular_diameter_deg=.518, illuminated_fraction=.001,
+                           waxing=True, phase_angle_deg=1.0),
+            sky_phase="night")
+        size = (400, 225)
+        frame = _draw_celestial(Image.new("RGBA", size, (10, 10, 30, 255)),
+                                state, size, .3, {})
+        self.assertEqual(frame.getpixel((200, 60)), (10, 10, 30, 255))
+
+    def test_celestial_requires_the_pack_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.png"
+            Image.new("RGB", (180, 100), (40, 85, 116)).save(source)
+            clock = datetime(2026, 6, 21, 20, tzinfo=timezone.utc)
+            weather = dict(self.KNOXVILLE, current={"cloudCover": 10})
+            plain = build_frames(source, root / "a", (180, 100), 1,
+                                 clock=clock, weather=weather)[0]
+            dynamic = build_frames(source, root / "b", (180, 100), 1, clock=clock,
+                                   weather=weather, pack={"celestial": "dynamic"})[0]
+            with Image.open(plain) as a, Image.open(dynamic) as b:
+                self.assertIsNotNone(ImageChops.difference(a, b).getbbox())
+            absent = build_frames(source, root / "c", (180, 100), 1, clock=clock,
+                                  weather=weather, pack={})[0]
+            with Image.open(plain) as a, Image.open(absent) as b:
+                self.assertIsNone(ImageChops.difference(a, b).getbbox())
+
+    def test_authored_night_art_replaces_day_art_after_twilight(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source.png"
+            night = root / "night.png"
+            Image.new("RGB", (180, 100), (200, 40, 40)).save(source)
+            Image.new("RGB", (180, 100), (40, 40, 200)).save(night)
+            weather = dict(self.KNOXVILLE, current={"cloudCover": 10})
+            pack = {"nightForeground": str(night), "horizon": .3}
+            day = build_frames(source, root / "day", (180, 100), 1,
+                               clock=datetime(2026, 6, 21, 16, tzinfo=timezone.utc),
+                               weather=weather, pack=pack)[0]
+            night_frame = build_frames(source, root / "night", (180, 100), 1,
+                                       clock=datetime(2026, 6, 21, 4, tzinfo=timezone.utc),
+                                       weather=weather, pack=pack)[0]
+            with Image.open(day) as a, Image.open(night_frame) as b:
+                day_pixel, night_pixel = a.getpixel((90, 50)), b.getpixel((90, 50))
+            self.assertGreater(day_pixel[0], day_pixel[2])
+            self.assertGreater(night_pixel[2], night_pixel[0])
+
     def test_bad_source_or_count_does_not_publish_frames(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -136,7 +242,8 @@ class CinematicTests(unittest.TestCase):
             cfg = dict(cli.DEFAULTS, landscape_pack="smokies-cinematic",
                        landscape_enabled=True, frames=2, frame_seconds=2.0)
             from unittest.mock import MagicMock
-            fake_pack = {"foreground": str(art), "id": "smokies-cinematic"}
+            fake_pack = {"foreground": str(art), "id": "smokies-cinematic",
+                         "scene": "full"}
             with patch.object(cli, "CACHE_DIR", root), \
                  patch.object(cli, "W", 100), patch.object(cli, "H", 60), \
                  patch("dynwall_living.load_pack", return_value=fake_pack), \

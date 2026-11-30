@@ -35,8 +35,33 @@
     },
     "foreground": {
       "type": "string",
-      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
       "description": "Relative POSIX path to a static PNG. Empty, dot, parent, absolute, backslash and NUL path components are forbidden. The importer also validates actual image format, size and symlinks."
+    },
+    "scene": {
+      "type": "string",
+      "const": "full",
+      "description": "Declares the foreground as the complete composition, rendered by the cinematic slideshow path with dynamic ambient grading and fog."
+    },
+    "celestial": {
+      "type": "string",
+      "const": "dynamic",
+      "description": "The artwork contains no baked sun or moon; the renderer composites both at topocentric ephemeris positions with the real lunar phase."
+    },
+    "nightForeground": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional night variant of the foreground, selected once the sun is below nautical twilight. Must match the foreground's pixel dimensions."
+    },
+    "sunSprite": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional transparent square PNG of a painterly sun disc (about one third of the canvas), placed by the renderer along the real solar arc."
+    },
+    "moonSprite": {
+      "type": "string",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+/)*(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+\\.[pP][nN][gG]$(?![\\s\\S])",
+      "description": "Optional transparent square PNG of a painterly full moon disc (about one third of the canvas); the renderer carves the real lunar phase from it."
     },
     "author": {
       "type": "string",

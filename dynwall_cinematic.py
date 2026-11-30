@@ -2,6 +2,10 @@
 
 Used only for the opt-in smokies-cinematic pack. No GNOME Shell extension,
 network access, shader execution or per-frame desktop mutations.
+
+Packs that declare ``"celestial": "dynamic"`` carry no baked sun or moon in
+their artwork; this renderer composites both at topocentric ephemeris
+positions instead, with the lunar phase carved from the real terminator.
 """
 from __future__ import annotations
 
@@ -11,6 +15,12 @@ import math
 import random
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+
+# The painted panorama faces west-southwest; bodies outside this sector stay
+# behind the viewer, so sunrise never appears in a sunset-facing painting.
+FACING_AZIMUTH_DEG = 240.0
+HORIZONTAL_FOV_DEG = 140.0
+DEFAULT_HORIZON = 0.56
 
 
 def _bounded(value, low, high) -> bool:
@@ -69,10 +79,16 @@ def _apply_moonlight(base: Image.Image, state, night: float) -> Image.Image:
 
 
 def _base_image(source: Path, size: tuple[int, int], now: datetime,
-                weather: dict | None = None) -> Image.Image:
+                weather: dict | None = None, night_art: bool = False) -> Image.Image:
     with Image.open(source) as image:
         base = ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS,
                             centering=(0.5, 0.48))
+    if night_art:
+        # Authored night art already carries its own light and moonlit sky;
+        # dim only for observed weather, never re-grade the palette.
+        cloud_cover = _current(weather).get("cloudCover")
+        clouds = cloud_cover / 100 if _bounded(cloud_cover, 0, 100) else 0
+        return ImageEnhance.Brightness(base).enhance(1 - 0.18 * clouds)
     current = _current(weather)
     state = _sky_state(now, weather)
     altitude = state.sun.elevation_deg if state is not None else _fallback_altitude(now)
@@ -96,6 +112,139 @@ def _base_image(source: Path, size: tuple[int, int], now: datetime,
         amber = Image.new("RGB", size, (192, 104, 69))
         base = Image.blend(base, amber, 0.065 * dusk)
     return base
+
+
+def _celestial_xy(azimuth_deg: float, elevation_deg: float,
+                  size: tuple[int, int], horizon: float):
+    """Project a body into the painted sky; None when outside the panorama."""
+    delta = (azimuth_deg - FACING_AZIMUTH_DEG + 180.0) % 360.0 - 180.0
+    if abs(delta) > HORIZONTAL_FOV_DEG / 2:
+        return None
+    x = size[0] * (0.5 + delta / HORIZONTAL_FOV_DEG)
+    y = size[1] * horizon * (1.0 - elevation_deg / 90.0)
+    return x, y
+
+
+def _paste_centered(frame: Image.Image, sprite: Image.Image, xy) -> Image.Image:
+    x, y = xy
+    frame.paste(sprite, (round(x - sprite.width / 2), round(y - sprite.height / 2)),
+                sprite)
+    return frame
+
+
+def _sun_sprite(radius: int) -> Image.Image:
+    """Painterly warm sun disc with a soft halo on a transparent canvas."""
+    halo = max(8, radius * 4)
+    canvas = Image.new("RGBA", (halo * 2, halo * 2), (0, 0, 0, 0))
+    brush = ImageDraw.Draw(canvas)
+    for scale, alpha in ((4.0, 22), (2.6, 54), (1.6, 108)):
+        r = radius * scale
+        brush.ellipse((halo - r, halo - r, halo + r, halo + r),
+                      fill=(255, 202, 128, alpha))
+    brush.ellipse((halo - radius, halo - radius, halo + radius, halo + radius),
+                  fill=(255, 243, 216, 255))
+    return canvas.filter(ImageFilter.GaussianBlur(max(1, radius * 0.25)))
+
+
+def _phase_mask(size: tuple[int, int], center: tuple[int, int], radius: int,
+                fraction: float, waxing: bool) -> Image.Image:
+    """Lit-region mask: lit half-disc plus or minus the terminator ellipse.
+
+    The terminator's semi-minor axis is radius * |2*fraction - 1|, so the lit
+    area is exactly the illuminated fraction, and blurring keeps it painterly.
+    """
+    cx, cy = center
+    mask = Image.new("L", size, 0)
+    brush = ImageDraw.Draw(mask)
+    if waxing:
+        brush.rectangle((cx, 0, size[0], size[1]), fill=255)
+    else:
+        brush.rectangle((0, 0, cx, size[1]), fill=255)
+    b = radius * abs(2.0 * fraction - 1.0)
+    brush.ellipse((cx - b, cy - radius, cx + b, cy + radius),
+                  fill=255 if fraction >= 0.5 else 0)
+    return mask.filter(ImageFilter.GaussianBlur(max(1, radius * 0.12)))
+
+
+def _moon_sprite(radius: int, fraction: float, waxing: bool) -> Image.Image:
+    """Pale full disc with subtle maria, masked to the real lunar phase."""
+    halo = max(8, radius * 3)
+    size = (halo * 2, halo * 2)
+    glow = Image.new("RGBA", size, (0, 0, 0, 0))
+    halo_alpha = max(0, min(40, round(40 * fraction)))
+    ImageDraw.Draw(glow).ellipse((0, 0, size[0] - 1, size[1] - 1),
+                                  fill=(198, 214, 238, halo_alpha))
+    glow = glow.filter(ImageFilter.GaussianBlur(max(2, radius * 0.5)))
+
+    disc = Image.new("RGBA", size, (0, 0, 0, 0))
+    brush = ImageDraw.Draw(disc)
+    brush.ellipse((halo - radius, halo - radius, halo + radius, halo + radius),
+                  fill=(233, 237, 246, 255))
+    for ox, oy, scale, alpha in ((-0.28, 0.18, 0.38, 26), (0.22, -0.24, 0.26, 20)):
+        r = radius * scale
+        marias = Image.new("RGBA", size, (0, 0, 0, 0))
+        ImageDraw.Draw(marias).ellipse(
+            (halo + ox * radius - r, halo + oy * radius - r,
+             halo + ox * radius + r, halo + oy * radius + r),
+            fill=(196, 205, 222, alpha))
+        disc = Image.alpha_composite(disc, marias)
+    mask = _phase_mask(size, (halo, halo), radius, fraction, waxing)
+    disc.putalpha(ImageChops.multiply(disc.split()[3], mask))
+    glow.alpha_composite(disc)
+    return glow.filter(ImageFilter.GaussianBlur(max(1, radius * 0.06)))
+
+
+def _pack_sprite(path, radius: int) -> Image.Image | None:
+    """Load an authored sprite PNG, scaled so its disc matches the visual radius."""
+    if not isinstance(path, (str, Path)) or not str(path):
+        return None
+    try:
+        with Image.open(Path(path)) as sprite:
+            if sprite.format != "PNG" or sprite.mode != "RGBA":
+                return None
+            sprite = sprite.copy()
+    except (OSError, SyntaxError, ValueError):
+        return None
+    # Authored sprites place the disc at about one third of the canvas width.
+    target = max(16, radius * 6)
+    return sprite.resize((target, max(1, round(target * sprite.height / sprite.width))),
+                         Image.Resampling.LANCZOS)
+
+
+def _apply_phase(sprite: Image.Image, fraction: float, waxing: bool) -> Image.Image:
+    """Carve the real lunar terminator out of an authored full-moon sprite."""
+    radius = max(1, round(sprite.width / 6))
+    mask = _phase_mask(sprite.size, (sprite.width // 2, sprite.height // 2),
+                       radius, fraction, waxing)
+    result = sprite.copy()
+    result.putalpha(ImageChops.multiply(result.split()[3], mask))
+    return result
+
+
+def _draw_celestial(frame: Image.Image, state, size: tuple[int, int],
+                    horizon: float, pack: dict | None) -> Image.Image:
+    """Composite the ephemeris sun and moon over a baked-free sky."""
+    if state is None:
+        return frame
+    pack = pack if isinstance(pack, dict) else {}
+    if state.sun.visible:
+        xy = _celestial_xy(state.sun.azimuth_deg, state.sun.elevation_deg,
+                           size, horizon)
+        if xy is not None:
+            radius = max(3, round(size[1] * 0.030))
+            sprite = _pack_sprite(pack.get("sunSprite"), radius) or _sun_sprite(radius)
+            _paste_centered(frame, sprite, xy)
+    moon = state.moon
+    if moon.elevation_deg > 0 and moon.illuminated_fraction > 0.02:
+        xy = _celestial_xy(moon.azimuth_deg, moon.elevation_deg, size, horizon)
+        if xy is not None:
+            radius = max(3, round(size[1] * 0.026))
+            sprite = _pack_sprite(pack.get("moonSprite"), radius)
+            sprite = (_apply_phase(sprite, moon.illuminated_fraction, moon.waxing)
+                      if sprite is not None
+                      else _moon_sprite(radius, moon.illuminated_fraction, moon.waxing))
+            _paste_centered(frame, sprite, xy)
+    return frame
 
 
 def _fog_texture(size: tuple[int, int], seed: int,
@@ -159,15 +308,32 @@ def _fog_strength(weather: dict | None) -> float:
 
 
 def build_frames(source: Path, target: Path, size: tuple[int, int], count: int,
-                 clock: datetime | None = None, weather: dict | None = None) -> list[Path]:
+                 clock: datetime | None = None, weather: dict | None = None,
+                 pack: dict | None = None) -> list[Path]:
     """Write independent fully-rendered frames into an empty generation directory."""
     if not 1 <= count <= 120:
         raise ValueError("frame count out of range")
     if min(size) < 1 or max(size) > 15360:
         raise ValueError("invalid canvas size")
     now = clock or datetime.now()
-    base = _base_image(source, size, now, weather).convert("RGBA")
+    pack = pack if isinstance(pack, dict) else {}
     state = _sky_state(now, weather)
+    horizon = pack.get("horizon", DEFAULT_HORIZON)
+    horizon = (float(horizon) if isinstance(horizon, (int, float))
+               and math.isfinite(horizon) else DEFAULT_HORIZON)
+    horizon = min(0.95, max(0.1, horizon))
+    # Authored night art replaces the day painting once the sun is well down;
+    # a missing or unreadable file falls back to graded day art.
+    chosen, night_art = Path(source), False
+    night_path = pack.get("nightForeground")
+    if isinstance(night_path, str) and night_path and state is not None and \
+            state.sky_phase in ("nautical-twilight", "astronomical-twilight", "night"):
+        candidate = Path(night_path)
+        if candidate.is_file():
+            chosen, night_art = candidate, True
+    base = _base_image(chosen, size, now, weather, night_art=night_art).convert("RGBA")
+    if pack.get("celestial") == "dynamic":
+        base = _draw_celestial(base, state, size, horizon, pack)
     strength = _fog_strength(weather)
     color = _fog_color(state)
     # Two depth layers drift at different speeds for parallax; both wrap.

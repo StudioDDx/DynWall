@@ -243,3 +243,63 @@ class MetadataTests(unittest.TestCase):
  def test_invalid_preset_lookup_is_a_validation_error(self):
   for value in (None,[],{}):
    with self.subTest(value=value),self.assertRaises(ValueError):living.load_preset({},value)
+
+
+class FullScenePackTests(unittest.TestCase):
+ make_pack=PackTests.make_pack
+
+ def scene_pack(self, root, manifest_changes=None, sprite_mode='RGBA'):
+  source = self.make_pack(root)
+  Image.new('RGB', (200, 100), (10, 12, 40)).save(source / 'night.png')
+  sprite = Image.new(sprite_mode, (96, 96), (250, 240, 210, 255) if sprite_mode == 'RGBA' else (250, 240, 210))
+  sprite.save(source / 'sun.png')
+  sprite.save(source / 'moon.png')
+  manifest = json.loads((source / 'manifest.json').read_text())
+  manifest.update({'scene': 'full', 'celestial': 'dynamic',
+                   'nightForeground': 'night.png',
+                   'sunSprite': 'sun.png', 'moonSprite': 'moon.png'})
+  manifest.update(manifest_changes or {})
+  (source / 'manifest.json').write_text(json.dumps(manifest))
+  return source
+
+ def test_full_scene_pack_validates_and_round_trips(self):
+  with tempfile.TemporaryDirectory() as td:
+   base = Path(td)
+   source = self.scene_pack(base / 'source')
+   pack = living.load_pack(source)
+   self.assertEqual(pack['scene'], 'full')
+   self.assertEqual(pack['celestial'], 'dynamic')
+   self.assertEqual(Path(pack['nightForeground']).name, 'night.png')
+   self.assertEqual(Path(pack['sunSprite']).name, 'sun.png')
+   installed = living.import_pack(source, base / 'store')
+   self.assertEqual(installed['scene'], 'full')
+   self.assertEqual(installed['celestial'], 'dynamic')
+   self.assertTrue(Path(installed['nightForeground']).is_file())
+   archive = living.export_pack(installed, base / 'pack.zip')
+   restored = living.import_pack(archive, base / 'next')
+   self.assertEqual(restored['scene'], 'full')
+   self.assertEqual(restored['celestial'], 'dynamic')
+   self.assertTrue(Path(restored['nightForeground']).is_file())
+   self.assertTrue(Path(restored['sunSprite']).is_file())
+   self.assertTrue(Path(restored['moonSprite']).is_file())
+
+ def test_invalid_scene_and_celestial_values_are_rejected(self):
+  with tempfile.TemporaryDirectory() as td:
+   base = Path(td)
+   for index, changes in enumerate(({'scene': 'partial'}, {'celestial': 'baked'}, {'nightForeground': 'foreground.png'},
+                                    {'sunSprite': 'foreground.png'}, {'moonSprite': 'night.png'})):
+    with self.subTest(changes=str(changes)), self.assertRaises(ValueError):
+     living.load_pack(self.scene_pack(base / f'source-{index}', changes))
+
+ def test_night_foreground_must_match_foreground_dimensions(self):
+  with tempfile.TemporaryDirectory() as td:
+   source = self.scene_pack(Path(td) / 'source')
+   Image.new('RGB', (120, 90), (5, 5, 30)).save(source / 'night.png')
+   with self.assertRaises(ValueError):
+    living.load_pack(source)
+
+ def test_sprites_must_be_transparent_pngs(self):
+  with tempfile.TemporaryDirectory() as td:
+   source = self.scene_pack(Path(td) / 'source', sprite_mode='RGB')
+   with self.assertRaises(ValueError):
+    living.load_pack(source)
